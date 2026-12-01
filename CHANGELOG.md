@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.1
+
+- Fixed: while you wrote on an arrow, the cursor could jump back to the start of the label whenever the map moved its nodes to make room for it. Canvas rewrites a label's text each time it redraws the arrow; Arbor now stops that while the label is being written.
+
 ## 0.14.0
 
 - **Moves glide.** When a map is laid out, tidied, balanced, folded or rearranged, and when zones make room, nodes and zones glide to their new place in about 0.2 s instead of jumping, with their arrows attached. Dragging is never animated. A new setting, *Animate moves* (on), turns it off; it is also off when your system asks for reduced motion, and on Canvas Pensum's Pensatorium.

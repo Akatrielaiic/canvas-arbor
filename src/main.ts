@@ -2,7 +2,7 @@ import { EventRef, ItemView, KeymapContext, KeymapEventHandler, Menu, Notice, Pl
 import { Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { around } from "monkey-around";
-import type { BBox, Canvas, CanvasEdge, CanvasMenu, CanvasNode, CanvasView } from "./canvas";
+import type { BBox, Canvas, CanvasEdge, CanvasMenu, CanvasNode, CanvasView, EdgeLabel } from "./canvas";
 import { Side, SIDES, bboxOf, center, edgeCurve, inBox, labelSpace, linkReach, moveBy, overlaps, unionBox } from "./geometry";
 import { HelpRow, commandKeys, watchCanvasHelp } from "./help";
 import { t } from "./i18n";
@@ -472,13 +472,14 @@ export default class CanvasArbor extends Plugin {
 
 	/** The label of a branch arrow changed: lay the map out again (debounced), so the label fits between its nodes. */
 	private onLabelChanged(evt: Event) {
-		if (!this.settings.autoLayout) return;
 		const target = evt.target as HTMLElement | null;
 		const label = target?.closest?.(".canvas-path-label");
 		if (!label) return;
 		const canvas = this.canvasViews().find((v) => v.canvas?.canvasEl.contains(label))?.canvas;
 		const edge = canvas && !canvas.readonly ? this.edgeOfLabel(canvas, label) : null;
 		if (!canvas || !edge) return;
+		if (edge.labelElement) this.keepLabelCaret(edge.labelElement);
+		if (!this.settings.autoLayout) return;
 		window.clearTimeout(this.labelTimers.get(edge));
 		this.labelTimers.set(
 			edge,
@@ -490,6 +491,33 @@ export default class CanvasArbor extends Plugin {
 				this.layout(rootOf(child));
 				canvas.requestSave();
 			}, 150),
+		);
+	}
+
+	private labelPatched = false;
+
+	/**
+	 * Canvas writes an arrow's label text again every time it redraws the arrow, and that puts the
+	 * cursor back at the start of the label. Arrows are redrawn whenever their nodes move, so while
+	 * the map makes room for a label being written the cursor kept jumping. While a label is being
+	 * written and already shows that text, leave it alone. The label's class is not exported: it is
+	 * patched through the first label seen.
+	 */
+	private keepLabelCaret(label: EdgeLabel) {
+		if (this.labelPatched) return;
+		const proto = Object.getPrototypeOf(label) as EdgeLabel | null;
+		if (!proto || typeof proto.setText !== "function") return;
+		this.labelPatched = true;
+		this.register(
+			around(proto, {
+				setText(next) {
+					return function (this: EdgeLabel, text: string) {
+						const el = this.textareaEl;
+						if (this.isEditing && el && el.innerText === text) return;
+						next.call(this, text);
+					};
+				},
+			}),
 		);
 	}
 

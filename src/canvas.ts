@@ -45,13 +45,22 @@ export interface CanvasNode {
 	getBBox(): BBox;
 }
 
+/** The text box Canvas puts on an arrow. */
+export interface EdgeLabel {
+	wrapperEl?: HTMLElement;
+	textareaEl?: HTMLElement;
+	isEditing?: boolean;
+	blur?(): void;
+	setText(text: string): void;
+}
+
 export interface CanvasEdge {
 	id: string;
 	from: { node: CanvasNode; side: string };
 	to: { node: CanvasNode; side: string };
 	lineGroupEl?: Element;
 	lineEndGroupEl?: Element;
-	labelElement?: { wrapperEl?: HTMLElement; textareaEl?: HTMLElement; isEditing?: boolean; blur?(): void } | null;
+	labelElement?: EdgeLabel | null;
 	editLabel?(): void;
 	getBBox?(): BBox;
 	getData(): { id: string; fromSide?: string; toSide?: string; color?: string };
