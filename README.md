@@ -37,17 +37,16 @@ nothing new to learn, nothing locked in.
   still nudge the node, as Canvas does.
 - **Move a branch to another parent.** Drag a node over another one and hold it
   there for half a second: the other node lights up, and when you let go the
-  dragged node (with its branch) becomes its last child, and both maps are laid
-  out again. Pass over nodes without stopping, or press **Esc** once one is lit,
-  and it is a plain move. Only nodes that already have a parent move this way, so
-  loose cards (Canvas Pensum's cards on the Pensatorium, for instance) never get
-  arrows by accident; nothing moves under a node of its own branch. Zones of a zone
-  map work the same way: hold a zone over another zone of the map and it becomes
-  its child, with its cards. Moves made by layouts, tidying or Canvas Pensum never
-  count: only your own drags. From the keyboard, **Alt+Right / Alt+Left** (along
-  the branch) move the selected node one level deeper, under the node before it,
-  or one level up, right after its parent; *Move node under another node…* picks
-  the new parent by name.
+  dragged node (with its branch) becomes its last child, and the maps are laid
+  out again. Any node works: a loose node joins the map, a whole map becomes a
+  branch; nothing goes under a node of its own branch. Pass over nodes without
+  stopping, or press **Esc** once one is lit, and it is a plain move. Zones work
+  the same way: hold a zone over another zone and it becomes its child in a zone
+  map, with its cards. Moves made by layouts, tidying or Canvas Pensum never count:
+  only your own drags. From the keyboard, **Alt+Right / Alt+Left** (along the
+  branch) move the selected node one level deeper, under the node before it, or
+  one level up, right after its parent; *Move node under another node…* picks the
+  new parent by name.
 - **Write on arrows from the keyboard.** On the way to a parent or child,
   Shift+arrow stops on the arrow that joins the two nodes. **Enter** opens its
   label, **Esc** leaves it with the arrow still selected. The map makes room

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.2
+
+- Fixed: holding a dragged node over another never lit it up, so nothing moved. The drag and the node under the pointer are now found from the page itself as well as from Canvas.
+- **Any node can go under any other** by dragging and holding, not only nodes that already have a parent: a loose node joins the map, a whole map becomes a branch of the node it is dropped on. The same for zones: a zone in no map, held over another zone, starts a zone map with it. *Move node under another node…* works on any selected node too.
+- The lit node is drawn with a thick accent border.
+
 ## 0.15.1
 
 - Internal cleanup: repeated code gathered into helpers, the zone tests share their fixtures and now also cover the cases only Canvas Pensum used to test. A drag still waiting to light a node is called off when the plugin is turned off. Nothing changes in use.

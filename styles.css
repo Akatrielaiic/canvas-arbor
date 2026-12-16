@@ -178,8 +178,6 @@ p.arbor-probe-wrap {
 }
 
 /* The node a dragged node will move under when let go (after a short wait over it). */
-.canvas-node.arbor-drop-target .canvas-node-container {
-	outline: 3px solid var(--interactive-accent);
-	outline-offset: 4px;
-	border-radius: var(--radius-m);
+.canvas-node.arbor-drop-target > .canvas-node-container {
+	box-shadow: 0 0 0 4px var(--interactive-accent);
 }

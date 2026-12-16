@@ -174,13 +174,10 @@ export function addZoneInMap(canvas: Canvas, from: CanvasNode, kind: "child" | "
 	return canvas.nodes.get(result.zone.id) ?? null;
 }
 
-/** Whether `zone`, a zone with a parent in a zone map, can become a child of `target`, a zone of a map. */
+/** Whether `zone` can become a child of `target`: not itself, not its child already, not in its own branch. */
 function canJoin(up: Map<string, string>, zone: string, target: string): boolean {
-	const parent = up.get(zone);
-	if (!parent || parent === target || zone === target) return false;
-	const inMap = up.has(target) || [...up.values()].includes(target);
-	if (!inMap) return false;
-	for (let at: string | undefined = target; at; at = up.get(at)) if (at === zone) return false; // its own branch
+	if (zone === target || up.get(zone) === target) return false;
+	for (let at: string | undefined = target; at; at = up.get(at)) if (at === zone) return false;
 	return true;
 }
 
@@ -191,8 +188,8 @@ export function canJoinZone(canvas: Canvas, moving: CanvasNode[], target: Canvas
 }
 
 /**
- * Makes `zone` a child of `target` in its zone map: the arrow from its old parent goes, a new one
- * comes from `target`, placed as for a new zone. With `arrange`, the map is laid out again
+ * Makes `zone` a child of `target`: the arrow from its old parent (if any) goes, a new one comes
+ * from `target`, placed as for a new zone (a zone in no map yet starts one). With `arrange`, the map is laid out again
  * (on the Pensatorium Canvas Pensum does that). Returns whether anything changed.
  */
 export function reparentZone(canvas: Canvas, zone: CanvasNode, target: CanvasNode, balanceFrom: number, arrange: boolean): boolean {
@@ -200,7 +197,7 @@ export function reparentZone(canvas: Canvas, zone: CanvasNode, target: CanvasNod
 	const up = zoneParents(data);
 	if (!canJoin(up, zone.id, target.id)) return false;
 	const old = up.get(zone.id);
-	data.edges = data.edges.filter((e) => !(e.fromNode === old && e.toNode === zone.id));
+	if (old) data.edges = data.edges.filter((e) => !(e.fromNode === old && e.toNode === zone.id));
 	joinZoneMap(data, target.id, zone.id, zoneLayout(canvas), { balanceFrom });
 	syncMapEdges(canvas, data);
 	if (arrange) apply(canvas, data);

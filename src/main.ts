@@ -104,7 +104,7 @@ export default class CanvasArbor extends Plugin {
 			icon: "git-branch",
 			checkCallback: (checking) => {
 				const canvas = this.activeCanvas();
-				const nodes = canvas && !canvas.readonly ? [...canvas.selection].filter((n) => isNode(n) && !isGroup(n) && !!parentOf(n)) : [];
+				const nodes = canvas && !canvas.readonly ? [...canvas.selection].filter((n) => isNode(n) && !isGroup(n)) : [];
 				if (!canvas || !nodes.length) return false;
 				if (!checking) this.pickParent(canvas, nodes);
 				return true;
@@ -237,7 +237,7 @@ export default class CanvasArbor extends Plugin {
 				const canvas = target && this.canvasViews().find((v) => v.canvas?.wrapperEl.contains(target))?.canvas;
 				if (canvas && !this.pensumOwns(canvas)) zones.dragStart(canvas);
 				this.dropEnd(false);
-				if (canvas && !canvas.readonly && evt.button === 0) this.drop = { canvas, target: null, ready: false, timer: 0 };
+				if (canvas && !canvas.readonly && evt.button === 0) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: false, moving: null, target: null, ready: false, timer: 0 };
 			}, { capture: true });
 			this.registerDomEvent(win, "pointermove", (evt) => this.onDragMove(evt), { capture: true });
 			this.registerDomEvent(win, "pointerup", () => {
@@ -993,26 +993,41 @@ export default class CanvasArbor extends Plugin {
 
 	// ---------- Moving a branch to another parent ----------
 	// By dragging a node over another and waiting there (DROP_DELAY) until it lights up, by Alt+arrow
-	// along the branch, or with "Move under…". Only drags by hand count: layouts, zone tidying and
-	// Canvas Pensum move nodes too, but never through the pointer.
+	// along the branch, or with "Move under…". Any node can go under any other, a loose one or a
+	// whole map included. Only drags by hand count: layouts, zone tidying and Canvas Pensum move
+	// nodes too, but never through the pointer.
 
-	/** The drag in progress: the node under the pointer, and whether it has lit up. */
-	private drop: { canvas: Canvas; target: CanvasNode | null; ready: boolean; timer: number; moving?: ReturnType<CanvasArbor["dragged"]> } | null = null;
+	/**
+	 * The pointer pressed on a canvas: where (to tell a drag from a click), what it drags once
+	 * Canvas has started moving it, the node under the pointer, and whether that one has lit up.
+	 */
+	private drop: {
+		canvas: Canvas;
+		x: number;
+		y: number;
+		started: boolean;
+		moving: { nodes: CanvasNode[]; zones: boolean } | null;
+		target: CanvasNode | null;
+		ready: boolean;
+		timer: number;
+	} | null = null;
 
 	private onDragMove(evt: PointerEvent) {
 		const d = this.drop;
 		if (!d) return;
-		const { canvas } = d;
-		if (!canvas.isDragging || !canvas.posFromEvt) return;
-		// The selection is what moves; it doesn't change during the drag.
-		if (d.moving === undefined) d.moving = this.dragged(canvas);
-		const target = d.moving && this.dropTargetAt(canvas, d.moving, canvas.posFromEvt(evt));
+		if (!d.started) {
+			if (Math.hypot(evt.clientX - d.x, evt.clientY - d.y) < 5) return; // Canvas's own threshold
+			d.started = true;
+		}
+		// What moves: the selected nodes Canvas is dragging (it marks them once it has started).
+		d.moving ??= this.dragged(d.canvas);
+		const target = d.moving && this.dropTargetAt(d.canvas, d.moving, evt);
 		if (target === d.target) return;
 		this.unlight(d);
 		d.target = target;
 		if (!target) return;
 		d.timer = window.setTimeout(() => {
-			if (this.drop !== d || d.target !== target || !canvas.isDragging) return;
+			if (this.drop !== d || d.target !== target) return;
 			d.ready = true;
 			target.nodeEl.addClass("arbor-drop-target");
 		}, DROP_DELAY);
@@ -1041,8 +1056,7 @@ export default class CanvasArbor extends Plugin {
 					const arrange = !this.pensumOwns(canvas);
 					let changed = false;
 					for (const z of moving.nodes) changed = zones.reparentZone(canvas, z, target, this.settings.balanceFrom, arrange) || changed;
-					if (!changed) return;
-					this.zonesChanged(canvas);
+					if (changed) this.zonesChanged(canvas);
 				} else {
 					this.moveUnder(moving.nodes, target);
 				}
@@ -1050,36 +1064,46 @@ export default class CanvasArbor extends Plugin {
 		}, 0);
 	}
 
-	/** What is being dragged: nodes, or zones (never both). */
+	/** What is being dragged: the selected nodes Canvas marks as dragging; nodes or zones, never both. */
 	private dragged(canvas: Canvas): { nodes: CanvasNode[]; zones: boolean } | null {
-		const items = [...canvas.selection].filter(isNode);
+		const items = [...canvas.selection].filter((i) => isNode(i) && i.nodeEl?.hasClass("is-dragging"));
 		const groups = items.filter(isGroup);
 		if (!items.length || (groups.length && groups.length !== items.length)) return null;
 		return { nodes: items, zones: groups.length > 0 };
 	}
 
-	/** The node under the pointer that the dragged ones could move under: the smallest, for zones. */
-	private dropTargetAt(canvas: Canvas, moving: { nodes: CanvasNode[]; zones: boolean }, p: { x: number; y: number }): CanvasNode | null {
-		const under = [...canvas.nodes.values()]
-			.filter((n) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !hooks.hidden(n))
-			.filter((n) => p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height)
+	/**
+	 * The node under the pointer that the dragged ones can move under (the smallest, when several).
+	 * Found both on screen and from the canvas position, so it doesn't hang on either alone.
+	 */
+	private dropTargetAt(canvas: Canvas, moving: { nodes: CanvasNode[]; zones: boolean }, evt: PointerEvent): CanvasNode | null {
+		const byEl = new Map<Element, CanvasNode>();
+		for (const n of canvas.nodes.values()) if (n.nodeEl) byEl.set(n.nodeEl, n);
+		const under = new Set<CanvasNode>();
+		for (const el of canvas.wrapperEl.ownerDocument.elementsFromPoint(evt.clientX, evt.clientY)) {
+			const n = byEl.get(el.closest(".canvas-node") as Element);
+			if (n) under.add(n);
+		}
+		const p = canvas.posFromEvt?.(evt);
+		if (p) for (const n of canvas.nodes.values()) if (p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height) under.add(n);
+		const candidates = [...under]
+			.filter((n) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !n.nodeEl.hasClass("is-dragging") && !hooks.hidden(n))
 			.sort((a, b) => a.width * a.height - b.width * b.height);
-		for (const n of under) {
+		for (const n of candidates) {
 			if (moving.zones ? zones.canJoinZone(canvas, moving.nodes, n) : this.branchesFor(moving.nodes, n).length) return n;
 		}
 		return null;
 	}
 
 	/**
-	 * Which of `nodes` can become children of `target`: those with a parent other than it, not
-	 * above it, and not going along with an ancestor that moves too.
+	 * Which of `nodes` can become children of `target`: any but the target itself, its children
+	 * already, and the nodes above it (a branch can't go under itself); a node whose ancestor
+	 * moves too just goes along with it.
 	 */
 	private branchesFor(nodes: CanvasNode[], target: CanvasNode): CanvasNode[] {
 		return nodes.filter((n) => {
-			const parent = parentOf(n);
-			if (!parent || parent === target || isAbove(n, target) || !branchEdgeBetween(parent, n)) return false;
-			return !nodes.some((m) => m !== n && isAbove(m, n)); // it goes along with an ancestor that moves
-		
+			if (n === target || parentOf(n) === target || isAbove(n, target)) return false;
+			return !nodes.some((m) => m !== n && isAbove(m, n));
 		});
 	}
 
@@ -1099,7 +1123,8 @@ export default class CanvasArbor extends Plugin {
 		const inherited = (above && branchEdgeBetween(above, target)?.getData().color) || undefined;
 		const { hGap } = this.settings;
 		for (const n of movers) {
-			const old = branchEdgeBetween(parentOf(n) as CanvasNode, n);
+			const parent = parentOf(n);
+			const old = parent ? branchEdgeBetween(parent, n) : undefined;
 			const color = inherited ?? old?.getData().color;
 			if (old) canvas.removeEdge(old);
 			this.linkChild(target, n, dir, color);
@@ -1117,7 +1142,8 @@ export default class CanvasArbor extends Plugin {
 				else this.layout(root, { insert: { node: n, after } });
 			}
 			for (const r of oldRoots) {
-				if (r === root) continue;
+				if (rootOf(r) === root) continue; // a whole map that moved in
+
 				const tree = buildTree(r);
 				if (this.balances(r, tree)) this.balance(r, tree);
 				else this.layout(r, { tree });
