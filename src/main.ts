@@ -245,7 +245,7 @@ export default class CanvasArbor extends Plugin {
 				debug("pointerdown", { canvas: !!canvas, armed: !!this.drop });
 				if (canvas && !this.pensumOwns(canvas)) zones.dragStart(canvas);
 			}, { capture: true });
-			this.registerDomEvent(win, "pointermove", (evt) => this.onDragMove(evt), { capture: true });
+			this.registerDomEvent(win, "pointermove", (evt) => this.onPointerMove(evt), { capture: true });
 			this.registerDomEvent(win, "pointerup", () => {
 				for (const { canvas } of this.canvasViews()) if (canvas) zones.dragEnd(canvas);
 				this.dropEnd(true);
@@ -1016,7 +1016,25 @@ export default class CanvasArbor extends Plugin {
 		target: CanvasNode | null;
 		ready: boolean;
 		timer: number;
+		/** Each node by its element, for finding the one under the pointer; made once per drag. */
+		byEl?: Map<Element, CanvasNode>;
 	} | null = null;
+
+	/** The latest pointer move, handled once per frame. */
+	private pendingMove: PointerEvent | null = null;
+
+	private onPointerMove(evt: PointerEvent) {
+		// Nothing pressed: a plain hover, by far the most frequent move. Nothing to do.
+		if (!evt.buttons && !this.drop) return;
+		const first = !this.pendingMove;
+		this.pendingMove = evt;
+		if (!first) return;
+		window.requestAnimationFrame(() => {
+			const last = this.pendingMove;
+			this.pendingMove = null;
+			if (last) this.onDragMove(last);
+		});
+	}
 
 	private onDragMove(evt: PointerEvent) {
 		// Normally armed on pointerdown; if that was missed, a canvas Canvas is dragging on arms it now.
@@ -1055,6 +1073,7 @@ export default class CanvasArbor extends Plugin {
 
 	/** The pointer went up (`apply`) or the drag was called off. */
 	private dropEnd(apply: boolean) {
+		this.pendingMove = null;
 		const d = this.drop;
 		if (!d) return;
 		this.drop = null;
@@ -1092,19 +1111,25 @@ export default class CanvasArbor extends Plugin {
 	 * Found both on screen and from the canvas position, so it doesn't hang on either alone.
 	 */
 	private dropTargetAt(canvas: Canvas, moving: { nodes: CanvasNode[]; zones: boolean }, evt: PointerEvent): CanvasNode | null {
-		const byEl = new Map<Element, CanvasNode>();
-		for (const n of canvas.nodes.values()) if (n.nodeEl) byEl.set(n.nodeEl, n);
+		const d = this.drop;
+		let byEl = d?.byEl;
+		if (!byEl) {
+			byEl = new Map();
+			for (const n of canvas.nodes.values()) if (n.nodeEl) byEl.set(n.nodeEl, n);
+			if (d) d.byEl = byEl;
+		}
+		const fits = (n: CanvasNode) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !n.nodeEl.hasClass("is-dragging") && !hooks.hidden(n);
 		const under = new Set<CanvasNode>();
 		for (const el of canvas.wrapperEl.ownerDocument.elementsFromPoint(evt.clientX, evt.clientY)) {
 			const n = byEl.get(el.closest(".canvas-node") as Element);
-			if (n) under.add(n);
+			if (n && fits(n)) under.add(n);
 		}
-		const p = canvas.posFromEvt?.(evt);
-		if (p) for (const n of canvas.nodes.values()) if (p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height) under.add(n);
-		const candidates = [...under]
-			.filter((n) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !n.nodeEl.hasClass("is-dragging") && !hooks.hidden(n))
-			.sort((a, b) => a.width * a.height - b.width * b.height);
+		// Not found on screen (zones let the pointer through, for one): from the canvas position.
+		const p = !under.size && canvas.posFromEvt?.(evt);
+		if (p) for (const n of canvas.nodes.values()) if (fits(n) && p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height) under.add(n);
+		const candidates = [...under].sort((a, b) => a.width * a.height - b.width * b.height);
 		for (const n of candidates) {
+			if (n === d?.target) return n; // checked already
 			if (moving.zones ? zones.canJoinZone(canvas, moving.nodes, n) : this.branchesFor(moving.nodes, n).length) return n;
 		}
 		return null;

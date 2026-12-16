@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.4
+
+- Lighter drags: moving the pointer with no button pressed costs nothing, and during a drag the node under the pointer is looked for at most once per frame, from what is on screen first.
+
 ## 0.15.3
 
 - Fixed, again: dragging a node and holding it over another still never lit it up, because Arbor didn't notice the drag start. It now also notices it while the node moves.
