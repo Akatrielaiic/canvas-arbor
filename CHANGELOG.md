@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.8
+
+- Fixed: a node moved under another (by dragging, Alt+arrow or *Move under…*) could keep an arrow from its old parent, ending up with two (seen moving a grandchild to its grandparent). Every arrow from the old parent now goes, and so does an arrow the new parent already had to it: the node always ends up with one arrow in.
+
 ## 0.15.7
 
 - Dragging and holding a node over another: Arbor now listens for the mouse on each canvas itself instead of on the app's window, where its listeners turned out never to arrive. Also brings back zone changes by hand.

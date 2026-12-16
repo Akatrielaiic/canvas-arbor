@@ -1195,7 +1195,12 @@ export default class CanvasArbor extends Plugin {
 			const parent = parentOf(n);
 			const old = parent ? branchEdgeBetween(parent, n) : undefined;
 			const color = inherited ?? old?.getData().color;
-			if (old) canvas.removeEdge(old);
+			// Every arrow from the old parent goes (not just the branch Arbor reads), and any arrow the
+			// new parent already had to it, so the node ends up with exactly one arrow in.
+			const gone = canvas.getEdgesForNode(n).filter((e) => e.to.node === n && (e === old || e.from.node === parent || e.from.node === target));
+			for (const e of gone) canvas.removeEdge(e);
+			forgetBranches(canvas);
+			debug("moved under", { node: n.id, target: target.id, removed: gone.length });
 			this.linkChild(target, n, dir, color);
 			// On the side it now grows to, with its branch; the layout then puts it in its place.
 			const x = dir === "down" ? target.x : dir === "left" ? target.x - hGap - n.width : target.x + target.width + hGap;
