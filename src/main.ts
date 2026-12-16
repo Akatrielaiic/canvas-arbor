@@ -10,7 +10,8 @@ import { NodeSize, Offset, positions, shapeOf, span } from "./layout";
 import { OutlineItem, formatOutline, parseOutline } from "./outline";
 import { CanvasSearch, isFindKey, usesCmd } from "./search";
 import { DEFAULT_SETTINGS, Fold, SettingTab, Settings } from "./settings";
-import { IMAGE_EXTENSIONS, applyReplacements, mentions, plainText, randomId, replacements } from "./text";
+import { IMAGE_EXTENSIONS, applyReplacements, mentions, plainText, replacements } from "./text";
+import { randomId } from "./zone-engine";
 import { NodePicker } from "./node-picker";
 import * as motion from "./motion";
 import * as zones from "./zones";
@@ -31,6 +32,7 @@ import {
 	isBranchLook,
 	isAbove,
 	isGroup,
+	isNode,
 	neighbour,
 	neighbourOfEdge,
 	neighbourVia,
@@ -51,10 +53,10 @@ const DROP_DELAY = 500;
 
 const ARROWS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
-/** A key registered in a Scope, as Obsidian keeps it (internal). */
 /** Free space kept on each side of an arrow's label. */
 const LABEL_AIR = 56;
 
+/** A key registered in a Scope, as Obsidian keeps it (internal). */
 interface ScopeKey { key: string | null; modifiers: string | null; func(evt: KeyboardEvent, ctx: KeymapContext): unknown }
 
 /** A broom sweeping, where Obsidian has it (Lucide's brush-cleaning); a tree on older versions. */
@@ -94,15 +96,15 @@ export default class CanvasArbor extends Plugin {
 			icon: "chevrons-down-up",
 			checkCallback: onNode((n) => hooks.collapsed(n) || outgoing(n).length > 0, (n) => this.toggleFold(n)),
 		});
-		this.addCommand({ id: "indent", name: s.indent, icon: "indent", checkCallback: onNode((n) => this.canIndent(n), (n) => motion.batch(n.canvas, () => this.indent(n))) });
-		this.addCommand({ id: "outdent", name: s.outdent, icon: "outdent", checkCallback: onNode((n) => !!parentOf(n) && !!parentOf(parentOf(n) as CanvasNode), (n) => motion.batch(n.canvas, () => this.outdent(n))) });
+		this.addCommand({ id: "indent", name: s.indent, icon: "indent", checkCallback: onNode((n) => this.canIndent(n), (n) => this.indent(n)) });
+		this.addCommand({ id: "outdent", name: s.outdent, icon: "outdent", checkCallback: onNode((n) => this.canOutdent(n), (n) => this.outdent(n)) });
 		this.addCommand({
 			id: "move-under",
 			name: s.moveUnder,
 			icon: "git-branch",
 			checkCallback: (checking) => {
 				const canvas = this.activeCanvas();
-				const nodes = canvas && !canvas.readonly ? [...canvas.selection].filter((n) => !("from" in n) && "getData" in n && !isGroup(n) && !!parentOf(n)) : [];
+				const nodes = canvas && !canvas.readonly ? [...canvas.selection].filter((n) => isNode(n) && !isGroup(n) && !!parentOf(n)) : [];
 				if (!canvas || !nodes.length) return false;
 				if (!checking) this.pickParent(canvas, nodes);
 				return true;
@@ -300,10 +302,11 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	onunload() {
+		this.dropEnd(false);
 		this.restoreMenu?.();
 		for (const timer of this.zoneTimers.values()) window.clearTimeout(timer);
 		this.zoneTimers.clear();
-		for (const [view, handlers] of this.findKeys) for (const handler of handlers) view.scope?.unregister(handler);
+		for (const [view, handlers] of this.claimedKeys) for (const handler of handlers) view.scope?.unregister(handler);
 		for (const search of this.searches.values()) search.close(false);
 		for (const timer of this.fitTimers.values()) window.clearTimeout(timer);
 		this.fitTimers.clear();
@@ -323,8 +326,8 @@ export default class CanvasArbor extends Plugin {
 		this.sizeCache.clear(); // the maximum width may have changed
 		await this.saveData(this.settings);
 		// The canvas keys follow the settings: give them back and claim them again.
-		for (const [view, handlers] of this.findKeys) for (const handler of handlers) view.scope?.unregister(handler);
-		this.findKeys.clear();
+		for (const [view, handlers] of this.claimedKeys) for (const handler of handlers) view.scope?.unregister(handler);
+		this.claimedKeys.clear();
 		this.addTidyButtons();
 	}
 
@@ -337,7 +340,7 @@ export default class CanvasArbor extends Plugin {
 	private glideMoves() {
 		const names = [
 			"layout", "tidy", "tidyMaps", "balance", "restructure", "add", "addBranch", "placeFreely", "reorder", "stepRound",
-			"collapse", "expand", "expandAll", "runZones", "addZone", "refit", "selectParent", "onArrow",
+			"collapse", "expand", "expandAll", "runZones", "addZone", "refit", "selectParent", "onArrow", "indent", "outdent",
 		];
 		const self = this as unknown as Record<string, (...args: unknown[]) => unknown>;
 		for (const name of names) {
@@ -433,11 +436,14 @@ export default class CanvasArbor extends Plugin {
 		new zones.ZonePicker(this.app, zones.namedZones(canvas), (zone) =>
 			motion.batch(canvas, () => {
 				zones.sendToZone(canvas, ids, zone);
-				this.afterZones(canvas);
-				this.runZones(canvas);
-				canvas.requestSave();
+				this.zonesChanged(canvas);
 			}),
 		).open();
+	}
+
+	/** Zones changed by hand (moved, added, sent to): lay them out and save. */
+	private zonesChanged(canvas: Canvas) {
+		this.zonesChanged(canvas);
 	}
 
 	/** Nodes moved by the zone code: hidden branches follow, links are routed again. */
@@ -478,7 +484,7 @@ export default class CanvasArbor extends Plugin {
 	private selectedNode(canvas: Canvas): CanvasNode | null {
 		if (canvas.selection.size !== 1) return null;
 		const [node] = canvas.selection;
-		if (!node || "from" in node || !("getData" in node) || isGroup(node)) return null; // edges can be selected too
+		if (!node || !isNode(node) || isGroup(node)) return null; // edges can be selected too
 		return node;
 	}
 
@@ -565,7 +571,7 @@ export default class CanvasArbor extends Plugin {
 	private selectedZone(canvas: Canvas): CanvasNode | null {
 		if (canvas.readonly || canvas.selection.size !== 1) return null;
 		const [item] = canvas.selection;
-		return item && "getData" in item && !("from" in item) && isGroup(item) ? item : null;
+		return item && isNode(item) && isGroup(item) ? item : null;
 	}
 
 	/** A new zone in the selected zone's map, joined by an arrow, selected with its name open for typing. */
@@ -575,9 +581,7 @@ export default class CanvasArbor extends Plugin {
 		const color = this.settings.inheritColor ? from.getData().color : undefined;
 		const zone = zones.addZoneInMap(canvas, from, kind, this.settings.balanceFrom, color);
 		if (!zone) return;
-		this.afterZones(canvas);
-		this.runZones(canvas);
-		canvas.requestSave();
+		this.zonesChanged(canvas);
 		canvas.panIntoView(zone.getBBox());
 		canvas.selectOnly(zone);
 		// As Canvas does for a group it creates: attach and render it, then open its label.
@@ -726,9 +730,7 @@ export default class CanvasArbor extends Plugin {
 			if (!evt.altKey || this.pensumOwns(canvas)) return false;
 			if (evt.key !== "ArrowUp" && evt.key !== "ArrowDown") return true;
 			if (zones.moveZoneInMap(canvas, zone, evt.key === "ArrowUp" ? "up" : "down", this.settings.balanceFrom)) {
-				this.afterZones(canvas);
-				this.runZones(canvas);
-				canvas.requestSave();
+				this.zonesChanged(canvas);
 			}
 			return true;
 		}
@@ -881,6 +883,11 @@ export default class CanvasArbor extends Plugin {
 		return !!sibs && sibs.kids.indexOf(node) > 0;
 	}
 
+	private canOutdent(node: CanvasNode): boolean {
+		const parent = parentOf(node);
+		return !!parent && !!parentOf(parent);
+	}
+
 	private siblingAt(node: CanvasNode, delta: -1 | 1): CanvasNode | null {
 		const ring = this.ringOf(node);
 		if (ring) return ring.kids.find((k) => k !== node) ?? null; // round the root, there is always a way
@@ -990,14 +997,16 @@ export default class CanvasArbor extends Plugin {
 	// Canvas Pensum move nodes too, but never through the pointer.
 
 	/** The drag in progress: the node under the pointer, and whether it has lit up. */
-	private drop: { canvas: Canvas; target: CanvasNode | null; ready: boolean; timer: number } | null = null;
+	private drop: { canvas: Canvas; target: CanvasNode | null; ready: boolean; timer: number; moving?: ReturnType<CanvasArbor["dragged"]> } | null = null;
 
 	private onDragMove(evt: PointerEvent) {
 		const d = this.drop;
 		if (!d) return;
 		const { canvas } = d;
 		if (!canvas.isDragging || !canvas.posFromEvt) return;
-		const target = this.dropTargetAt(canvas, canvas.posFromEvt(evt));
+		// The selection is what moves; it doesn't change during the drag.
+		if (d.moving === undefined) d.moving = this.dragged(canvas);
+		const target = d.moving && this.dropTargetAt(canvas, d.moving, canvas.posFromEvt(evt));
 		if (target === d.target) return;
 		this.unlight(d);
 		d.target = target;
@@ -1022,7 +1031,7 @@ export default class CanvasArbor extends Plugin {
 		this.drop = null;
 		const target = d.ready ? d.target : null;
 		this.unlight(d);
-		const moving = target && this.dragged(d.canvas);
+		const moving = target && d.moving;
 		if (!apply || !target || !moving) return;
 		// After Canvas has finished its own drag.
 		window.setTimeout(() => {
@@ -1033,9 +1042,7 @@ export default class CanvasArbor extends Plugin {
 					let changed = false;
 					for (const z of moving.nodes) changed = zones.reparentZone(canvas, z, target, this.settings.balanceFrom, arrange) || changed;
 					if (!changed) return;
-					this.afterZones(canvas);
-					this.runZones(canvas);
-					canvas.requestSave();
+					this.zonesChanged(canvas);
 				} else {
 					this.moveUnder(moving.nodes, target);
 				}
@@ -1045,16 +1052,14 @@ export default class CanvasArbor extends Plugin {
 
 	/** What is being dragged: nodes, or zones (never both). */
 	private dragged(canvas: Canvas): { nodes: CanvasNode[]; zones: boolean } | null {
-		const items = [...canvas.selection].filter((i) => !("from" in i) && "getData" in i);
+		const items = [...canvas.selection].filter(isNode);
 		const groups = items.filter(isGroup);
 		if (!items.length || (groups.length && groups.length !== items.length)) return null;
 		return { nodes: items, zones: groups.length > 0 };
 	}
 
 	/** The node under the pointer that the dragged ones could move under: the smallest, for zones. */
-	private dropTargetAt(canvas: Canvas, p: { x: number; y: number }): CanvasNode | null {
-		const moving = this.dragged(canvas);
-		if (!moving) return null;
+	private dropTargetAt(canvas: Canvas, moving: { nodes: CanvasNode[]; zones: boolean }, p: { x: number; y: number }): CanvasNode | null {
 		const under = [...canvas.nodes.values()]
 			.filter((n) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !hooks.hidden(n))
 			.filter((n) => p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height)
@@ -1070,12 +1075,11 @@ export default class CanvasArbor extends Plugin {
 	 * above it, and not going along with an ancestor that moves too.
 	 */
 	private branchesFor(nodes: CanvasNode[], target: CanvasNode): CanvasNode[] {
-		const picked = new Set(nodes);
 		return nodes.filter((n) => {
 			const parent = parentOf(n);
 			if (!parent || parent === target || isAbove(n, target) || !branchEdgeBetween(parent, n)) return false;
-			for (let a: CanvasNode | null = parent, i = 0; a && i < 1000; a = parentOf(a), i++) if (picked.has(a)) return false;
-			return true;
+			return !nodes.some((m) => m !== n && isAbove(m, n)); // it goes along with an ancestor that moves
+		
 		});
 	}
 
@@ -1090,7 +1094,6 @@ export default class CanvasArbor extends Plugin {
 		if (hooks.collapsed(target)) this.expand(target);
 		const oldRoots = new Set(movers.map(rootOf));
 		const dir = after ? dirFrom(target, after) : this.growDir(target);
-		const [fromSide, toSide] = SIDE_PAIR[dir];
 		// As for a new node: the arrow into `target` gives the branch its colour, else it keeps its own.
 		const above = this.settings.inheritColor ? parentOf(target) : null;
 		const inherited = (above && branchEdgeBetween(above, target)?.getData().color) || undefined;
@@ -1099,8 +1102,7 @@ export default class CanvasArbor extends Plugin {
 			const old = branchEdgeBetween(parentOf(n) as CanvasNode, n);
 			const color = inherited ?? old?.getData().color;
 			if (old) canvas.removeEdge(old);
-			canvas.importData({ nodes: [], edges: [{ id: randomId(), fromNode: target.id, fromSide, toNode: n.id, toSide, ...(color ? { color } : {}) }] });
-			forgetBranches(canvas);
+			this.linkChild(target, n, dir, color);
 			// On the side it now grows to, with its branch; the layout then puts it in its place.
 			const x = dir === "down" ? target.x : dir === "left" ? target.x - hGap - n.width : target.x + target.width + hGap;
 			const y = dir === "down" ? target.y + target.height + hGap : target.y;
@@ -1142,9 +1144,9 @@ export default class CanvasArbor extends Plugin {
 
 	/** One level up: a sibling of its parent, right after it. */
 	outdent(node: CanvasNode) {
-		const parent = parentOf(node);
-		const grand = parent && parentOf(parent);
-		if (!parent || !grand || !this.moveUnder([node], grand, parent)) return;
+		if (!this.canOutdent(node)) return;
+		const parent = parentOf(node) as CanvasNode;
+		if (!this.moveUnder([node], parentOf(parent) as CanvasNode, parent)) return;
 		node.canvas.panIntoView(node.getBBox());
 	}
 
@@ -1610,15 +1612,10 @@ export default class CanvasArbor extends Plugin {
 		if (inherit) this.paint(node, from.color);
 
 		if (parent) {
-			const [fromSide, toSide] = SIDE_PAIR[dir];
 			// The arrow into `from` gives the branch its colour.
 			const above = inherit ? parentOf(from) : null;
 			const color = (above && branchEdgeBetween(above, from)?.getData().color) || undefined;
-			canvas.importData({
-				nodes: [],
-				edges: [{ id: randomId(), fromNode: parent.id, fromSide, toNode: node.id, toSide, ...(color ? { color } : {}) }],
-			});
-			forgetBranches(canvas);
+			this.linkChild(parent, node, dir, color);
 		}
 
 		if (parent && this.settings.autoLayout) {
@@ -1640,6 +1637,13 @@ export default class CanvasArbor extends Plugin {
 			node.startEditing();
 			canvas.panIntoView(node.getBBox());
 		}, 0);
+	}
+
+	/** A branch arrow from `parent` to `child`, on the sides for `dir`. */
+	private linkChild(parent: CanvasNode, child: CanvasNode, dir: Dir, color: string | undefined) {
+		const [fromSide, toSide] = SIDE_PAIR[dir];
+		parent.canvas.importData({ nodes: [], edges: [{ id: randomId(), fromNode: parent.id, fromSide, toNode: child.id, toSide, ...(color ? { color } : {}) }] });
+		forgetBranches(parent.canvas);
 	}
 
 	/** Without auto layout: put the node next to its relatives, then step down past anything in the way. */
@@ -2164,9 +2168,9 @@ export default class CanvasArbor extends Plugin {
 		}, 0);
 	}
 
-	// ---------- Tidy button in the canvas controls (right-hand toolbar) ----------
+	// ---------- Canvas keys (claimKeys) and the Tidy button in the canvas controls ----------
 
-	private findKeys = new Map<CanvasView, KeymapEventHandler[]>();
+	private claimedKeys = new Map<CanvasView, KeymapEventHandler[]>();
 
 	/**
 	 * Keys Obsidian hands out before any plugin listener sees them, claimed in the canvas view's own
@@ -2207,14 +2211,14 @@ export default class CanvasArbor extends Plugin {
 		// Forget canvases that have been closed, so their views (and everything they hold) can be freed.
 		const views = this.canvasViews();
 		const open = new Set(views);
-		for (const [view, handlers] of this.findKeys) {
+		for (const [view, handlers] of this.claimedKeys) {
 			if (open.has(view)) continue;
 			for (const handler of handlers) view.scope?.unregister(handler);
-			this.findKeys.delete(view);
+			this.claimedKeys.delete(view);
 		}
 		for (const [view, search] of this.searches) if (!open.has(view)) search.close(false);
 		for (const view of views) {
-			if (view.scope && !this.findKeys.has(view)) this.findKeys.set(view, this.claimKeys(view));
+			if (view.scope && !this.claimedKeys.has(view)) this.claimedKeys.set(view, this.claimKeys(view));
 			const controls = view.containerEl.querySelector(".canvas-controls");
 			if (!view.canvas || !controls || controls.querySelector(".arbor-tidy")) continue;
 			const group = createDiv({ cls: "canvas-control-group mod-raised arbor-tidy" });

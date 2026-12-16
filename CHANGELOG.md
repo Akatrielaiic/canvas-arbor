@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.1
+
+- Internal cleanup: repeated code gathered into helpers, the zone tests share their fixtures and now also cover the cases only Canvas Pensum used to test. A drag still waiting to light a node is called off when the plugin is turned off. Nothing changes in use.
+
 ## 0.15.0
 
 - **Move a branch to another parent by dragging.** Drag a node over another one and hold it there for half a second: the other node lights up, and when you let go the dragged node, with its whole branch, becomes its child (the last one). Both maps are laid out again. Passing over nodes without stopping is still a plain move, and **Esc** while one is lit calls it off. Only nodes that have a parent move this way, so loose cards never get arrows by accident, and nothing can go under its own branch. With several nodes selected, they all move. Only your own drags count: layouts, tidying, zones and Canvas Pensum never reattach anything.

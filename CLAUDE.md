@@ -17,7 +17,7 @@ Read `README.md` (what it does), `CHANGELOG.md` and `docs/NOTES.md` (why some th
 ```bash
 npm ci
 npm run lint          # eslint with eslint-plugin-obsidianmd; must stay clean
-npm test              # vitest
+npm test              # vitest; zone tests share tests/zone-helpers.ts
 npm run build         # tsc --noEmit + esbuild -> main.js
 npm run check:shared  # shared files still match Canvas Pensum's copies
 ```
@@ -49,6 +49,9 @@ Some `obsidianmd` lint rules cannot be disabled with a comment (`no-default-hotk
 **Shared files.** `src/zone-engine.ts`, `src/help.ts`, `src/motion.ts`, `scripts/check-shared.mjs` exist identically in both repos. Change both copies together and run `npm run check:shared`.
 
 ## Things that are easy to get wrong
+
+- **Tests of the zone engine live here only** (`tests/zone-engine.test.ts`, `tests/zone-map.test.ts`, with `tests/zone-helpers.ts`); Canvas Pensum tests only what its sync makes of the engine. A new engine rule gets its test here.
+- Small helpers to reuse: `isNode` (tree.ts; the selection holds arrows too), `zonesChanged` (after a hand change to zones), `linkChild` (a branch arrow), `randomId` (zone-engine.ts, the only copy).
 
 - **Canvas internals are undocumented.** To see how Obsidian really behaves, read its bundle: `~/Library/Application Support/obsidian/obsidian-<version>.asar` is readable as text; search it with Python/regex.
 - **Keys.** No default hotkeys. Canvas keys (`Cmd/Ctrl+F`, Shift+arrows, `Cmd/Ctrl+Shift+M`) are registered on each canvas view's `scope` in `claimKeys`, and re-claimed when settings are saved. A scope runs only the **first** handler registered for a key; Obsidian runs only the **first** command bound to a hotkey even if its `checkCallback` fails. Canvas Pensum registers `M` too, so each plugin exposes `zoneCommand(checking)` / `zoneKey()` and hands over to the other.

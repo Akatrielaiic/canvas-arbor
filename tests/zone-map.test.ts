@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { type CanvasData, type CanvasNode, type Layout, addMapZone, arrangeZoneMaps, balanceZoneMaps, joinZoneMap, linkZonesTo, mapGaps, moveMapZone, tidyZones, zoneParents } from "../src/zone-engine";
+import { type CanvasData, type CanvasNode, addMapZone, centreInside, arrangeZoneMaps, balanceZoneMaps, joinZoneMap, linkZonesTo, mapGaps, moveMapZone, tidyZones, zoneParents } from "../src/zone-engine";
+import { at, contains, layout, overlap, unchanged } from "./zone-helpers";
 
-const layout: Layout = { cardWidth: 400, cardHeight: 400, gap: 40, columns: 2 };
 const { across, along } = mapGaps(layout);
-const at = (data: CanvasData, id: string) => data.nodes.find((n) => n.id === id)!;
-const overlap = (a: CanvasNode, b: CanvasNode) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 const zone = (id: string, x: number, y: number, width = 920, height = 480): CanvasNode => ({ id, type: "group", label: id, x, y, width, height });
 const card = (id: string, x: number, y: number): CanvasNode => ({ id, type: "file", file: `${id}.md`, x, y, width: 400, height: 400 });
 const arrow = (from: string, to: string) => ({ id: `${from}>${to}`, fromNode: from, toNode: to });
@@ -19,11 +17,6 @@ const tidy = (data: CanvasData) => {
 		if (now === last) break;
 		last = now;
 	}
-};
-const stable = (data: CanvasData) => {
-	const before = JSON.stringify(data);
-	tidyZones(data, layout);
-	expect(JSON.stringify(data)).toBe(before);
 };
 const noOverlaps = (data: CanvasData) => {
 	const groups = data.nodes.filter((n) => n.type === "group");
@@ -77,13 +70,13 @@ describe("zone maps", () => {
 			edges: [arrow("root", "a"), arrow("root", "b")],
 		};
 		tidy(data);
-		stable(data);
+		unchanged(data);
 		noOverlaps(data);
 		// "a" gets more cards: it grows, and "b" moves down to keep the gap.
 		const a = at(data, "a");
 		data.nodes.push(card("c2", a.x + 40, a.y + 480), card("c3", a.x + 40, a.y + 920));
 		tidy(data);
-		stable(data);
+		unchanged(data);
 		noOverlaps(data);
 		expect(at(data, "b").y).toBe(at(data, "a").y + at(data, "a").height + along);
 	});
@@ -94,7 +87,7 @@ describe("zone maps", () => {
 			edges: [arrow("root", "a")],
 		};
 		tidy(data);
-		stable(data);
+		unchanged(data);
 		noOverlaps(data);
 		expect(at(data, "a").x - at(data, "root").x).toBe(at(data, "root").width + across);
 	});
@@ -121,7 +114,7 @@ describe("zone maps", () => {
 		expect(at(data, "l3").x).toBe(at(data, added.id).x);
 		expect(at(data, "l3").y).toBeLessThan(at(data, sib.zone.id).y);
 		tidy(data);
-		stable(data);
+		unchanged(data);
 		noOverlaps(data);
 	});
 
@@ -157,9 +150,7 @@ describe("zone maps", () => {
 
 	it("leaves canvases without zone arrows exactly as before", () => {
 		const data: CanvasData = { nodes: [zone("a", 0, 0), zone("b", 3000, 0), card("c", 40, 40)], edges: [arrow("c", "b")] };
-		const before = JSON.stringify(data);
-		arrangeZoneMaps(data, layout);
-		expect(JSON.stringify(data)).toBe(before);
+		unchanged(data, (d) => arrangeZoneMaps(d, layout));
 	});
 
 	it("puts a dragged zone back in its place: order and side come from the arrows", () => {
@@ -223,11 +214,9 @@ describe("zone maps", () => {
 		expect(at(data, "a").x).toBeGreaterThanOrEqual(at(data, "b").x + at(data, "b").width);
 		const a = at(data, "a");
 		const c = at(data, "ca");
-		expect(c.x >= a.x && c.y >= a.y && c.x + c.width <= a.x + a.width && c.y + c.height <= a.y + a.height).toBe(true);
+		expect(contains(a, c)).toBe(true);
 		noOverlaps(data);
-		const before = JSON.stringify(data);
-		arrangeZoneMaps(data, layout);
-		expect(JSON.stringify(data)).toBe(before);
+		unchanged(data, (d) => arrangeZoneMaps(d, layout));
 	});
 
 	it("moves a zone up and down round the root, clockwise, crossing at the ends", () => {
@@ -266,7 +255,7 @@ describe("zone maps", () => {
 		// Within a column: b up swaps with a.
 		data = moveMapZone(data, "b", "up", layout)!;
 		expect(y("b")).toBeLessThan(y("a"));
-		stable(data);
+		unchanged(data);
 		// A deeper zone only moves among its siblings.
 		data = addMapZone(data, "a", "child", layout, { newId: () => "a1" })!.data;
 		expect(moveMapZone(data, "a1", "up", layout)).toBeNull();
@@ -283,7 +272,7 @@ describe("zone maps", () => {
 		data = moveMapZone(data, "l3", "up", layout)!;
 		expect(y("l3")).toBeLessThan(y("l2"));
 		expect(moveMapZone(data, "l1", "up", layout)).toBeNull();
-		stable(data);
+		unchanged(data);
 	});
 
 	it("balances the root's children like a mind map from five on, keeping the clockwise order", () => {
@@ -306,7 +295,7 @@ describe("zone maps", () => {
 		expect(made.filter(onLeft).length).toBe(5);
 		expect(onLeft(made[0])).toBe(false);
 		tidy(data);
-		stable(data);
+		unchanged(data);
 		noOverlaps(data);
 	});
 
@@ -334,16 +323,11 @@ describe("zone maps", () => {
 		data = moveMapZone(data, now.topLeft, "up", layout)!;
 		expect(ends().topRight).toBe(now.topLeft);
 		expect(ends().topLeft).toBe(now.topRight);
-		stable(data);
+		unchanged(data);
 	});
 });
 
 describe("zone membership changes only by hand", () => {
-	const inside = (n: CanvasNode, z: CanvasNode) => {
-		const cx = n.x + n.width / 2;
-		const cy = n.y + n.height / 2;
-		return cx >= z.x && cx <= z.x + z.width && cy >= z.y && cy <= z.y + z.height;
-	};
 	const settle = (data: CanvasData, stay: ReturnType<typeof tidyZones>, moved?: Set<string>) => {
 		stay = tidyZones(data, layout, [], stay, moved ?? new Set());
 		for (let i = 0; i < 4; i++) stay = tidyZones(data, layout, [], stay, new Set());
@@ -360,9 +344,7 @@ describe("zone membership changes only by hand", () => {
 		expect(stay.get("in")?.zone).toBe("z");
 		expect(stay.get("loose")?.zone).toBeUndefined();
 		expect(overlap(at(data, "z"), at(data, "loose"))).toBe(false);
-		const before = JSON.stringify(data);
-		settle(data, stay);
-		expect(JSON.stringify(data)).toBe(before);
+		unchanged(data, (d) => settle(d, stay));
 	});
 
 	it("keeps a node in its zone when a layout moves it over another zone", () => {
@@ -371,7 +353,7 @@ describe("zone membership changes only by hand", () => {
 		Object.assign(at(data, "ca"), { x: 2500, y: 40 }); // moved by a layout, not by hand
 		stay = settle(data, stay);
 		expect(stay.get("ca")?.zone).toBe("a");
-		expect(inside(at(data, "ca"), at(data, "a"))).toBe(true);
+		expect(centreInside(at(data, "ca"), at(data, "a"))).toBe(true);
 		noOverlaps(data);
 	});
 
@@ -407,9 +389,7 @@ describe("zone membership changes only by hand", () => {
 		for (const id of ["p", "k", "g"]) expect(stay.get(id)?.zone, id).toBe("a");
 		expect(stay.get("away")?.zone, "a branch in another zone stays there").toBe("b");
 		for (const id of ["p", "k", "g"]) expect(overlap(at(data, "b"), at(data, id)), id).toBe(false);
-		const before = JSON.stringify(data);
-		settle(data, stay);
-		expect(JSON.stringify(data)).toBe(before);
+		unchanged(data, (d) => settle(d, stay));
 		// Dragged out again: the branch leaves with it.
 		Object.assign(at(data, "p"), { x: -3000, y: 3000 });
 		stay = settle(data, stay, new Set(["p"]));
@@ -425,7 +405,7 @@ describe("zone membership changes only by hand", () => {
 		at(data, "free").x = 1400; // loose new node with no parent: where it is
 		stay = settle(data, stay);
 		expect(stay.get("kid")?.zone).toBe("a");
-		expect(inside(at(data, "kid"), at(data, "a"))).toBe(true);
+		expect(centreInside(at(data, "kid"), at(data, "a"))).toBe(true);
 		noOverlaps(data);
 	});
 
@@ -447,8 +427,6 @@ describe("zone membership changes only by hand", () => {
 		stay = arrangeZoneMaps(added.data, layout, stay, new Set());
 		expect(stay.get("loose")?.zone).toBeUndefined();
 		expect(overlap(at(added.data, added.zone.id), at(added.data, "loose"))).toBe(false);
-		const before = JSON.stringify(added.data);
-		arrangeZoneMaps(added.data, layout, stay, new Set());
-		expect(JSON.stringify(added.data)).toBe(before);
+		unchanged(added.data, (d) => arrangeZoneMaps(d, layout, stay, new Set()));
 	});
 });

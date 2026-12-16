@@ -87,12 +87,10 @@ export const clone = (data: CanvasData): CanvasData => {
 	return copy;
 };
 
-/** Puts `node` in the first free grid slot of `group`, growing the group if needed. */
-export function placeIn(data: CanvasData, node: CanvasNode, group: CanvasNode, layout: Layout): void {
-	placeBlock(data, [node], group, layout);
-}
-
-/** Like placeIn, for several cards moved as one rigid block, so their arrangement is kept. */
+/**
+ * Puts cards moved as one rigid block in the first free grid slot of `group`, growing the group
+ * if needed, so their arrangement is kept.
+ */
 export function placeBlock(data: CanvasData, block: CanvasNode[], group: CanvasNode, layout: Layout): void {
 	const inBlock = new Set(block);
 	const obstacles = data.nodes.filter((n) => n.type !== "group" && !inBlock.has(n));

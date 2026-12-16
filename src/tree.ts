@@ -12,6 +12,11 @@ export const hooks = {
 	collapsed: (_node: CanvasNode): boolean => false,
 };
 
+/** A node, not an arrow: the canvas's selection holds both. */
+export function isNode(item: CanvasNode | CanvasEdge): item is CanvasNode {
+	return !("from" in item) && "getData" in item;
+}
+
 export function isGroup(node: CanvasNode): boolean {
 	return node.getData().type === "group";
 }

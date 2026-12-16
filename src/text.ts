@@ -2,12 +2,6 @@
 
 export const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"]);
 
-export function randomId(): string {
-	let s = "";
-	for (let i = 0; i < 16; i++) s += Math.floor(Math.random() * 16).toString(16);
-	return s;
-}
-
 /**
  * Text as it reads on screen, for measuring. Null when the node holds something that renders much
  * bigger or differently than its characters (embeds, code, tables, headings, maths).

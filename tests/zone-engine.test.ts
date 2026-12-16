@@ -1,17 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type CanvasData, type CanvasNode, type Layout, addZone, moveToZone, tidyZones } from "../src/zone-engine";
-
-const layout: Layout = { cardWidth: 400, cardHeight: 400, gap: 40, columns: 2 };
-const overlap = (a: CanvasNode, b: CanvasNode) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-const contains = (zone: CanvasNode, n: CanvasNode) =>
-	n.x >= zone.x && n.y >= zone.y && n.x + n.width <= zone.x + zone.width && n.y + n.height <= zone.y + zone.height;
-const at = (data: CanvasData, id: string) => data.nodes.find((n) => n.id === id)!;
-const box = (data: CanvasData, id: string) => [at(data, id).x, at(data, id).y, at(data, id).width, at(data, id).height];
-const stable = (data: CanvasData) => {
-	const before = JSON.stringify(data);
-	tidyZones(data, layout);
-	expect(JSON.stringify(data)).toBe(before);
-};
+import { type CanvasData, addZone, moveToZone, tidyZones } from "../src/zone-engine";
+import { at, box, contains, layout, overlap, unchanged } from "./zone-helpers";
 
 describe("zones", () => {
 	it("adds a zone clear of everything else", () => {
@@ -62,11 +51,14 @@ describe("zones", () => {
 		tidyZones(data, layout);
 		expect(box(data, "z")).toEqual([960, 460, 980, 1480]);
 		expect(box(data, "empty")).toEqual([5000, 0, 3000, 2000]);
-		at(data, "c").x = 9000;
-		at(data, "b").y = 9000;
+		at(data, "c").x = 9000; // dragged out
+		at(data, "b").height = 400; // made smaller
+		tidyZones(data, layout);
+		expect(box(data, "z")).toEqual([960, 460, 980, 480]);
+		at(data, "b").y = 9000; // out as well: the zone stops at the size of an empty one
 		tidyZones(data, layout);
 		expect(box(data, "z")).toEqual([960, 460, 920, 480]);
-		stable(data);
+		unchanged(data);
 	});
 
 	it("pushes overlapping nodes apart, leaving the pinned one where it is", () => {
@@ -86,7 +78,7 @@ describe("zones", () => {
 		expect(overlap(at(plain, "a"), at(plain, "b"))).toBe(false);
 		expect(contains(at(plain, "z"), at(plain, "b"))).toBe(true);
 		expect([at(plain, "free2").x, at(plain, "free2").y]).toEqual([5100, 5100]); // outside zones: untouched
-		stable(plain);
+		unchanged(plain);
 
 		const pinned = make();
 		tidyZones(pinned, layout, ["b"]);
@@ -116,6 +108,27 @@ describe("zones", () => {
 		expect(overlap(at(data, "z"), at(data, "next"))).toBe(false);
 		expect(contains(at(data, "next"), at(data, "w"))).toBe(true);
 		expect(contains(at(data, "next"), at(data, "elsewhere"))).toBe(true);
-		stable(data);
+		expect(contains(at(data, "z"), at(data, "elsewhere"))).toBe(false); // a child living in another zone stays there
+		unchanged(data);
+	});
+
+	it("keeps a resized node where it is and moves its neighbour, leaving nodes outside zones alone", () => {
+		const data: CanvasData = {
+			nodes: [
+				{ id: "z", type: "group", label: "Today", x: 0, y: 0, width: 920, height: 480 },
+				{ id: "a", type: "text", x: 40, y: 40, width: 700, height: 400 }, // was 400 wide
+				{ id: "b", type: "text", x: 480, y: 40, width: 400, height: 400 },
+				{ id: "free", type: "text", x: 5000, y: 5000, width: 100, height: 100 },
+			],
+			edges: [],
+		};
+		const before = structuredClone(data);
+		tidyZones(data, layout);
+		expect(at(data, "a")).toEqual(at(before, "a"));
+		expect(overlap(at(data, "a"), at(data, "b"))).toBe(false);
+		expect(at(data, "b").x).toBeGreaterThanOrEqual(at(data, "a").x + at(data, "a").width);
+		expect(contains(at(data, "z"), at(data, "b"))).toBe(true);
+		expect(at(data, "free")).toEqual(at(before, "free"));
+		unchanged(data);
 	});
 });
