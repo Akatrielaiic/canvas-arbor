@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.7
+
+- Dragging and holding a node over another: Arbor now listens for the mouse on each canvas itself instead of on the app's window, where its listeners turned out never to arrive. Also brings back zone changes by hand.
+
 ## 0.15.6
 
 - Fixed: dragging and holding a node over another still did nothing, because the check during a drag waited for a frame clock that never ticks (the same hidden window as in 0.15.5). It now uses the app's own window, and so does `window.arborDebug = true`, which printed nothing before.

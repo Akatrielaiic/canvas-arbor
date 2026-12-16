@@ -238,26 +238,14 @@ export default class CanvasArbor extends Plugin {
 			// Writing on an arrow, or leaving its label (an empty one is removed): the map makes room for it.
 			this.registerDomEvent(win, "input", (evt) => this.onLabelChanged(evt), { capture: true });
 			this.registerDomEvent(win, "focusout", (evt) => this.onLabelChanged(evt), { capture: true });
-			// Drags by hand: the only moves that take a node into or out of a zone.
-			this.registerDomEvent(win, "pointerdown", (evt) => {
-				motion.settle(); // a drag must start from where the nodes really are
-				const target = (evt.target as Node | null)?.instanceOf?.(Node) ? (evt.target as Node) : null;
-				const canvas = target && this.canvasViews().find((v) => v.canvas?.wrapperEl.contains(target))?.canvas;
-				this.dropEnd(false);
-				if (canvas && !canvas.readonly && evt.button === 0) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: false, moving: null, target: null, ready: false, timer: 0 };
-				debug("pointerdown", { canvas: !!canvas, armed: !!this.drop });
-				if (canvas && !this.pensumOwns(canvas)) zones.dragStart(canvas);
-			}, { capture: true });
-			this.registerDomEvent(win, "pointermove", (evt) => this.onPointerMove(evt), { capture: true });
-			this.registerDomEvent(win, "pointerup", () => {
-				for (const { canvas } of this.canvasViews()) if (canvas) zones.dragEnd(canvas);
-				this.dropEnd(true);
-			}, { capture: true });
 		};
-		// The real window: the global `window` a plugin sees may be another object, to which Obsidian
-		// forwards key events but not pointer events (seen in Obsidian 1.15). See CLAUDE.md.
-		appWin = this.app.workspace.containerEl.win;
-		listen(appWin);
+		// The app's window, from the DOM itself. See CLAUDE.md: the global `window` may be another object.
+		appWin = this.app.workspace.containerEl.ownerDocument.defaultView ?? window;
+		try {
+			listen(appWin);
+		} catch (e) {
+			console.error("Canvas Arbor: could not listen for keys", e); // the rest of the plugin still loads
+		}
 		this.registerEvent(this.app.workspace.on("window-open", (_w, win) => listen(win)));
 
 		this.app.workspace.onLayoutReady(() => {
@@ -266,7 +254,12 @@ export default class CanvasArbor extends Plugin {
 			this.registerEvent(this.app.vault.on("create", (file) => this.onFileCreated(file)));
 		});
 		this.registerEvent(this.app.workspace.on("layout-change", () => this.onLayoutChanged()));
-		this.registerEvent(this.app.workspace.on("file-open", () => this.refreshAllFolds(true)));
+		this.registerEvent(
+			this.app.workspace.on("file-open", () => {
+				for (const view of this.canvasViews()) if (view.canvas) this.watchPointer(view.canvas);
+				this.refreshAllFolds(true);
+			}),
+		);
 		// A saved canvas: nodes may have been deleted, restored by undo or moved by hand.
 		this.registerEvent(
 			this.app.vault.on("modify", (file) => {
@@ -631,7 +624,36 @@ export default class CanvasArbor extends Plugin {
 		return true;
 	}
 
+	/** Canvases whose pointer events are watched already. */
+	private watchedCanvases = new WeakSet<Canvas>();
+
+	/**
+	 * Pointer events, listened to on each canvas itself (where they surely pass), not on a window:
+	 * drags by hand, the only moves that take a node into or out of a zone, or under another node.
+	 */
+	private watchPointer(canvas: Canvas) {
+		if (this.watchedCanvases.has(canvas)) return;
+		this.watchedCanvases.add(canvas);
+		const el = canvas.wrapperEl;
+		this.registerDomEvent(el, "pointerdown", (evt) => {
+			if (evt.view) appWin = evt.view;
+			motion.settle(); // a drag must start from where the nodes really are
+			this.dropEnd(false);
+			if (!canvas.readonly && evt.button === 0) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: false, moving: null, target: null, ready: false, timer: 0 };
+			debug("pointerdown", { armed: !!this.drop });
+			if (!this.pensumOwns(canvas)) zones.dragStart(canvas);
+		}, { capture: true });
+		this.registerDomEvent(el, "pointermove", (evt) => this.onPointerMove(evt), { capture: true });
+		const up = () => {
+			zones.dragEnd(canvas);
+			this.dropEnd(true);
+		};
+		this.registerDomEvent(el, "pointerup", up, { capture: true });
+		this.registerDomEvent(el, "pointercancel", () => this.dropEnd(false), { capture: true });
+	}
+
 	private onLayoutChanged() {
+		for (const view of this.canvasViews()) if (view.canvas) this.watchPointer(view.canvas);
 		this.patchMenuFromOpenCanvas();
 		this.addTidyButtons();
 		this.refreshAllFolds(true);
