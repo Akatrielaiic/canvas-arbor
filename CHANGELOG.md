@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.3
+
+- Fixed, again: dragging a node and holding it over another still never lit it up, because Arbor didn't notice the drag start. It now also notices it while the node moves.
+- To see what happens during a drag, type `window.arborDebug = true` in the developer console (with the *Verbose* level shown).
+
 ## 0.15.2
 
 - Fixed: holding a dragged node over another never lit it up, so nothing moved. The drag and the node under the pointer are now found from the page itself as well as from Canvas.

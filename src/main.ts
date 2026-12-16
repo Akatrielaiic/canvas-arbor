@@ -48,6 +48,11 @@ import {
 type Action = "child" | "sibling";
 interface Size { width: number; height: number }
 
+/** Steps of a drag, in the console, when `window.arborDebug = true` is typed there. */
+const debug = (...args: unknown[]) => {
+	if ((window as unknown as { arborDebug?: boolean }).arborDebug) console.debug("Canvas Arbor", ...args);
+};
+
 /** How long a dragged node must stay over another before letting go makes it a child of that one. */
 const DROP_DELAY = 500;
 
@@ -235,9 +240,10 @@ export default class CanvasArbor extends Plugin {
 				motion.settle(); // a drag must start from where the nodes really are
 				const target = (evt.target as Node | null)?.instanceOf?.(Node) ? (evt.target as Node) : null;
 				const canvas = target && this.canvasViews().find((v) => v.canvas?.wrapperEl.contains(target))?.canvas;
-				if (canvas && !this.pensumOwns(canvas)) zones.dragStart(canvas);
 				this.dropEnd(false);
 				if (canvas && !canvas.readonly && evt.button === 0) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: false, moving: null, target: null, ready: false, timer: 0 };
+				debug("pointerdown", { canvas: !!canvas, armed: !!this.drop });
+				if (canvas && !this.pensumOwns(canvas)) zones.dragStart(canvas);
 			}, { capture: true });
 			this.registerDomEvent(win, "pointermove", (evt) => this.onDragMove(evt), { capture: true });
 			this.registerDomEvent(win, "pointerup", () => {
@@ -1013,6 +1019,12 @@ export default class CanvasArbor extends Plugin {
 	} | null = null;
 
 	private onDragMove(evt: PointerEvent) {
+		// Normally armed on pointerdown; if that was missed, a canvas Canvas is dragging on arms it now.
+		if (!this.drop) {
+			const canvas = this.canvasViews().find((v) => v.canvas?.isDragging && !v.canvas.readonly)?.canvas;
+			if (canvas) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: true, moving: null, target: null, ready: false, timer: 0 };
+			debug("armed while moving", !!canvas);
+		}
 		const d = this.drop;
 		if (!d) return;
 		if (!d.started) {
@@ -1022,6 +1034,7 @@ export default class CanvasArbor extends Plugin {
 		// What moves: the selected nodes Canvas is dragging (it marks them once it has started).
 		d.moving ??= this.dragged(d.canvas);
 		const target = d.moving && this.dropTargetAt(d.canvas, d.moving, evt);
+		debug("move", { moving: d.moving?.nodes.length ?? 0, target: target?.id ?? null });
 		if (target === d.target) return;
 		this.unlight(d);
 		d.target = target;
@@ -1030,6 +1043,7 @@ export default class CanvasArbor extends Plugin {
 			if (this.drop !== d || d.target !== target) return;
 			d.ready = true;
 			target.nodeEl.addClass("arbor-drop-target");
+			debug("lit", target.id);
 		}, DROP_DELAY);
 	}
 
@@ -1047,6 +1061,7 @@ export default class CanvasArbor extends Plugin {
 		const target = d.ready ? d.target : null;
 		this.unlight(d);
 		const moving = target && d.moving;
+		debug("end", { apply, target: target?.id ?? null, moving: moving ? moving.nodes.length : 0 });
 		if (!apply || !target || !moving) return;
 		// After Canvas has finished its own drag.
 		window.setTimeout(() => {
