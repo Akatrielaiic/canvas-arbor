@@ -48,9 +48,12 @@ import {
 type Action = "child" | "sibling";
 interface Size { width: number; height: number }
 
+/** The app's real window (see CLAUDE.md: the global `window` may be another object). Set on load. */
+let appWin: Window = window;
+
 /** Steps of a drag, in the console, when `window.arborDebug = true` is typed there. */
 const debug = (...args: unknown[]) => {
-	if ((window as unknown as { arborDebug?: boolean }).arborDebug) console.debug("Canvas Arbor", ...args);
+	if ((appWin as unknown as { arborDebug?: boolean }).arborDebug) console.debug("Canvas Arbor", ...args);
 };
 
 /** How long a dragged node must stay over another before letting go makes it a child of that one. */
@@ -253,7 +256,8 @@ export default class CanvasArbor extends Plugin {
 		};
 		// The real window: the global `window` a plugin sees may be another object, to which Obsidian
 		// forwards key events but not pointer events (seen in Obsidian 1.15). See CLAUDE.md.
-		listen(this.app.workspace.containerEl.win);
+		appWin = this.app.workspace.containerEl.win;
+		listen(appWin);
 		this.registerEvent(this.app.workspace.on("window-open", (_w, win) => listen(win)));
 
 		this.app.workspace.onLayoutReady(() => {
@@ -1031,7 +1035,8 @@ export default class CanvasArbor extends Plugin {
 		const first = !this.pendingMove;
 		this.pendingMove = evt;
 		if (!first) return;
-		window.requestAnimationFrame(() => {
+		// The frame clock of the window the event happened in: the global one may never tick.
+		(evt.view ?? appWin).requestAnimationFrame(() => {
 			const last = this.pendingMove;
 			this.pendingMove = null;
 			if (last) this.onDragMove(last);
@@ -1059,7 +1064,7 @@ export default class CanvasArbor extends Plugin {
 		this.unlight(d);
 		d.target = target;
 		if (!target) return;
-		d.timer = window.setTimeout(() => {
+		d.timer = appWin.setTimeout(() => {
 			if (this.drop !== d || d.target !== target) return;
 			d.ready = true;
 			target.nodeEl.addClass("arbor-drop-target");
@@ -1068,7 +1073,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	private unlight(d: NonNullable<typeof this.drop>) {
-		window.clearTimeout(d.timer);
+		appWin.clearTimeout(d.timer);
 		d.target?.nodeEl.removeClass("arbor-drop-target");
 		d.ready = false;
 	}

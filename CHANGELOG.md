@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.6
+
+- Fixed: dragging and holding a node over another still did nothing, because the check during a drag waited for a frame clock that never ticks (the same hidden window as in 0.15.5). It now uses the app's own window, and so does `window.arborDebug = true`, which printed nothing before.
+
 ## 0.15.5
 
 - **Fixed for real: dragging a node over another and holding it now works.** Arbor listened for the mouse on a window object that, in Obsidian 1.15, gets the keyboard but never the mouse, so it never saw a drag. It now listens on the app's own window. This also brings back what depended on it: a node dragged into or out of a zone by hand changes zone (it could stay in its old one before).
