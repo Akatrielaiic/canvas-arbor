@@ -6,7 +6,7 @@ import { batch, gliding, motionHooks, settle, target } from "../src/motion";
 function fakeCanvas() {
 	const frames: (() => void)[] = [];
 	const win = { requestAnimationFrame: (f: () => void) => frames.push(f), cancelAnimationFrame: () => {} };
-	const canvas = { nodes: new Map<string, CanvasNode>(), canvasEl: { win }, saves: 0, requestSave() { canvas.saves++; } } as unknown as Canvas & { saves: number };
+	const canvas = { nodes: new Map<string, CanvasNode>(), canvasEl: { ownerDocument: { defaultView: win } }, saves: 0, requestSave() { canvas.saves++; } } as unknown as Canvas & { saves: number };
 	const node = (id: string, x: number, y: number) => {
 		const n = {
 			id, x, y, width: 100, height: 60, canvas,

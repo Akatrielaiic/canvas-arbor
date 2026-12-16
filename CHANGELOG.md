@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.9
+
+- **A node moved under another loses every arrow in.** The nodes that pointed at it (its parent, and any other) stay where they are, without the arrow; the node keeps its children and comes with them. Its one arrow in is the new parent's.
+- Fixed, along the lines of 0.15.5–0.15.7: Arbor's rows in the canvas help (the **?**), the wait for fonts before measuring nodes, and *reduced motion* relied on parts of the app's window the plugin may not see. They now use the canvas's own page.
+
 ## 0.15.8
 
 - Fixed: a node moved under another (by dragging, Alt+arrow or *Move under…*) could keep an arrow from its old parent, ending up with two (seen moving a grandchild to its grandparent). Every arrow from the old parent now goes, and so does an arrow the new parent already had to it: the node always ends up with one arrow in.

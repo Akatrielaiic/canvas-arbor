@@ -123,7 +123,7 @@ export function glide(node: GlideNode, from: Rect, to: Rect, heightNow = false):
 	touched.add(node.canvas);
 	node.moveAndResize(from);
 	if (!frame) {
-		frameWin = node.canvas.canvasEl?.win ?? window;
+		frameWin = node.canvas.canvasEl?.ownerDocument.defaultView ?? window;
 		frame = frameWin.requestAnimationFrame(step);
 	}
 }

@@ -79,7 +79,7 @@ export default class CanvasArbor extends Plugin {
 		hooks.linkArrows = () => this.settings.linkArrows;
 		hooks.hidden = (n) => this.hiddenIds.get(n.canvas)?.has(n.id) ?? false;
 		hooks.collapsed = (n) => !!this.foldsFor(n.canvas)?.[n.id];
-		const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+		const reduced = (this.app.workspace.containerEl.ownerDocument.defaultView ?? window).matchMedia?.("(prefers-reduced-motion: reduce)");
 		motion.motionHooks.enabled = (glide) => {
 			const canvas = glide as unknown as Canvas;
 			return this.settings.animate && !reduced?.matches && !canvas.readonly && !this.pensumOwns(canvas) && canvas.canvasEl.isShown();
@@ -290,7 +290,7 @@ export default class CanvasArbor extends Plugin {
 
 		// Measured sizes depend on the theme and on fonts that may still be loading.
 		this.registerEvent(this.app.workspace.on("css-change", () => this.sizeCache.clear()));
-		const fonts = activeDocument.fonts;
+		const fonts = this.app.workspace.containerEl.ownerDocument.fonts;
 		const onFonts = () => this.sizeCache.clear();
 		fonts?.addEventListener?.("loadingdone", onFonts);
 		this.register(() => fonts?.removeEventListener?.("loadingdone", onFonts));
@@ -1195,9 +1195,9 @@ export default class CanvasArbor extends Plugin {
 			const parent = parentOf(n);
 			const old = parent ? branchEdgeBetween(parent, n) : undefined;
 			const color = inherited ?? old?.getData().color;
-			// Every arrow from the old parent goes (not just the branch Arbor reads), and any arrow the
-			// new parent already had to it, so the node ends up with exactly one arrow in.
-			const gone = canvas.getEdgesForNode(n).filter((e) => e.to.node === n && (e === old || e.from.node === parent || e.from.node === target));
+			// Every arrow into it goes: its parent and any other node pointing at it stay where they are,
+			// without the arrow. Its own arrows out (its children) stay. One arrow in: the new parent's.
+			const gone = canvas.getEdgesForNode(n).filter((e) => e.to.node === n);
 			for (const e of gone) canvas.removeEdge(e);
 			forgetBranches(canvas);
 			debug("moved under", { node: n.id, target: target.id, removed: gone.length });

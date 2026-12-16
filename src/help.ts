@@ -55,7 +55,7 @@ export function watchCanvasHelp(doc: Document, cls: string, title: string, rows:
 	const observer = new MutationObserver((changes) => {
 		for (const change of changes) {
 			for (const node of Array.from(change.addedNodes)) {
-				if (node.instanceOf(HTMLElement)) add(node);
+				if (node.nodeType === Node.ELEMENT_NODE) add(node as Element); // not instanceOf: see CLAUDE.md
 			}
 		}
 	});
