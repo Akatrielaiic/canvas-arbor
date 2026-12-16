@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type CanvasData, type CanvasNode, type Layout, addMapZone, arrangeZoneMaps, balanceZoneMaps, linkZonesTo, mapGaps, moveMapZone, tidyZones, zoneParents } from "../src/zone-engine";
+import { type CanvasData, type CanvasNode, type Layout, addMapZone, arrangeZoneMaps, balanceZoneMaps, joinZoneMap, linkZonesTo, mapGaps, moveMapZone, tidyZones, zoneParents } from "../src/zone-engine";
 
 const layout: Layout = { cardWidth: 400, cardHeight: 400, gap: 40, columns: 2 };
 const { across, along } = mapGaps(layout);
@@ -208,6 +208,26 @@ describe("zone maps", () => {
 		expect(stay.get("cb")?.zone).toBe("b");
 		noOverlaps(data);
 		expect(zoneParents(data).get("a")).toBe("root");
+	});
+
+	it("moves a zone under another zone of its map, with its cards (a zone dropped and held there)", () => {
+		const data: CanvasData = {
+			nodes: [zone("root", 0, 0), zone("a", 2000, -1000), zone("b", 2000, 1000), card("ca", 2040, -960)],
+			edges: [arrow("root", "a"), arrow("root", "b")],
+		};
+		arrangeZoneMaps(data, layout);
+		// As zones.reparentZone does: the old arrow goes, the new parent joins it.
+		data.edges = data.edges.filter((e) => e.toNode !== "a");
+		joinZoneMap(data, "b", "a", layout, { newId: ids });
+		expect(zoneParents(data).get("a")).toBe("b");
+		expect(at(data, "a").x).toBeGreaterThanOrEqual(at(data, "b").x + at(data, "b").width);
+		const a = at(data, "a");
+		const c = at(data, "ca");
+		expect(c.x >= a.x && c.y >= a.y && c.x + c.width <= a.x + a.width && c.y + c.height <= a.y + a.height).toBe(true);
+		noOverlaps(data);
+		const before = JSON.stringify(data);
+		arrangeZoneMaps(data, layout);
+		expect(JSON.stringify(data)).toBe(before);
 	});
 
 	it("moves a zone up and down round the root, clockwise, crossing at the ends", () => {

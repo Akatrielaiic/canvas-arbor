@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0
+
+- **Move a branch to another parent by dragging.** Drag a node over another one and hold it there for half a second: the other node lights up, and when you let go the dragged node, with its whole branch, becomes its child (the last one). Both maps are laid out again. Passing over nodes without stopping is still a plain move, and **Esc** while one is lit calls it off. Only nodes that have a parent move this way, so loose cards never get arrows by accident, and nothing can go under its own branch. With several nodes selected, they all move. Only your own drags count: layouts, tidying, zones and Canvas Pensum never reattach anything.
+- **Zones too.** Hold a zone of a zone map over another zone of the map and it becomes its child, with its cards. On Canvas Pensum's Pensatorium the arrow changes and Pensum lays its map out.
+- **Alt+Right / Alt+Left** on a selected node (the arrows along its branch: the other way round on the left side, Alt+Down / Alt+Up in a downward map) move it one level deeper, under the node before it, or one level up, right after its parent. Also as commands, *Move node one level deeper* and *Move node one level up*.
+- **Move node under another node…**, a command: pick the new parent by name.
+
 ## 0.14.1
 
 - Fixed: while you wrote on an arrow, the cursor could jump back to the start of the label whenever the map moved its nodes to make room for it. Canvas rewrites a label's text each time it redraws the arrow; Arbor now stops that while the label is being written.

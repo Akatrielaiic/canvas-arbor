@@ -11,10 +11,13 @@ import { OutlineItem, formatOutline, parseOutline } from "./outline";
 import { CanvasSearch, isFindKey, usesCmd } from "./search";
 import { DEFAULT_SETTINGS, Fold, SettingTab, Settings } from "./settings";
 import { IMAGE_EXTENSIONS, applyReplacements, mentions, plainText, randomId, replacements } from "./text";
+import { NodePicker } from "./node-picker";
 import * as motion from "./motion";
 import * as zones from "./zones";
 import {
+	AWAY,
 	ArrowKey,
+	BACK,
 	Dir,
 	SIDE_PAIR,
 	Tree,
@@ -26,6 +29,7 @@ import {
 	forgetBranches,
 	hooks,
 	isBranchLook,
+	isAbove,
 	isGroup,
 	neighbour,
 	neighbourOfEdge,
@@ -41,6 +45,9 @@ import {
 
 type Action = "child" | "sibling";
 interface Size { width: number; height: number }
+
+/** How long a dragged node must stay over another before letting go makes it a child of that one. */
+const DROP_DELAY = 500;
 
 const ARROWS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
@@ -86,6 +93,20 @@ export default class CanvasArbor extends Plugin {
 			name: s.toggleFold,
 			icon: "chevrons-down-up",
 			checkCallback: onNode((n) => hooks.collapsed(n) || outgoing(n).length > 0, (n) => this.toggleFold(n)),
+		});
+		this.addCommand({ id: "indent", name: s.indent, icon: "indent", checkCallback: onNode((n) => this.canIndent(n), (n) => motion.batch(n.canvas, () => this.indent(n))) });
+		this.addCommand({ id: "outdent", name: s.outdent, icon: "outdent", checkCallback: onNode((n) => !!parentOf(n) && !!parentOf(parentOf(n) as CanvasNode), (n) => motion.batch(n.canvas, () => this.outdent(n))) });
+		this.addCommand({
+			id: "move-under",
+			name: s.moveUnder,
+			icon: "git-branch",
+			checkCallback: (checking) => {
+				const canvas = this.activeCanvas();
+				const nodes = canvas && !canvas.readonly ? [...canvas.selection].filter((n) => !("from" in n) && "getData" in n && !isGroup(n) && !!parentOf(n)) : [];
+				if (!canvas || !nodes.length) return false;
+				if (!checking) this.pickParent(canvas, nodes);
+				return true;
+			},
 		});
 		this.addCommand({ id: "move-before", name: s.moveBefore, icon: "arrow-up", checkCallback: onNode((n) => !!this.siblingAt(n, -1), (n) => this.reorder(n, -1)) });
 		this.addCommand({ id: "move-after", name: s.moveAfter, icon: "arrow-down", checkCallback: onNode((n) => !!this.siblingAt(n, 1), (n) => this.reorder(n, 1)) });
@@ -213,9 +234,13 @@ export default class CanvasArbor extends Plugin {
 				const target = (evt.target as Node | null)?.instanceOf?.(Node) ? (evt.target as Node) : null;
 				const canvas = target && this.canvasViews().find((v) => v.canvas?.wrapperEl.contains(target))?.canvas;
 				if (canvas && !this.pensumOwns(canvas)) zones.dragStart(canvas);
+				this.dropEnd(false);
+				if (canvas && !canvas.readonly && evt.button === 0) this.drop = { canvas, target: null, ready: false, timer: 0 };
 			}, { capture: true });
+			this.registerDomEvent(win, "pointermove", (evt) => this.onDragMove(evt), { capture: true });
 			this.registerDomEvent(win, "pointerup", () => {
 				for (const { canvas } of this.canvasViews()) if (canvas) zones.dragEnd(canvas);
+				this.dropEnd(true);
 			}, { capture: true });
 		};
 		listen(window);
@@ -353,6 +378,7 @@ export default class CanvasArbor extends Plugin {
 			{ label: s.helpEdit, keys: [["Enter"]] },
 			{ label: s.helpMove, keys: arrowKeys ? [["Shift", "↑ ↓ ← →"]] : [] },
 			{ label: s.helpReorder, keys: [["Alt", "↑ ↓"]] },
+			{ label: s.helpLevel, keys: [["Alt", "← →"]] },
 			{ label: s.helpZoneChild, keys: shiftEnterAddsChild ? shiftEnter : shiftTab },
 			{ label: s.helpZoneSibling, keys: shiftEnterAddsChild ? shiftTab : shiftEnter },
 			{ label: s.helpZoneMove, keys: [["Alt", "↑ ↓"]] },
@@ -599,6 +625,13 @@ export default class CanvasArbor extends Plugin {
 		if (evt.isComposing || evt.key === "Process") return;
 		if (motion.gliding()) motion.settle(); // keys read positions (and Canvas nudges nodes)
 		if (evt.key === "Escape" && !evt.ctrlKey && !evt.metaKey && !evt.altKey && !evt.shiftKey) {
+			if (this.drop?.ready) {
+				// Changed your mind while dragging: let go and it is a plain move.
+				this.dropEnd(false);
+				evt.preventDefault();
+				evt.stopPropagation();
+				return;
+			}
 			const canvas = this.activeCanvas();
 			if (canvas && this.settings.arrowEdges && this.leaveLabel(evt, canvas)) {
 				evt.preventDefault();
@@ -843,6 +876,11 @@ export default class CanvasArbor extends Plugin {
 		return { root, kids, down: structure === "down" };
 	}
 
+	private canIndent(node: CanvasNode): boolean {
+		const sibs = this.siblings(node);
+		return !!sibs && sibs.kids.indexOf(node) > 0;
+	}
+
 	private siblingAt(node: CanvasNode, delta: -1 | 1): CanvasNode | null {
 		const ring = this.ringOf(node);
 		if (ring) return ring.kids.find((k) => k !== node) ?? null; // round the root, there is always a way
@@ -902,12 +940,21 @@ export default class CanvasArbor extends Plugin {
 		node.canvas.panIntoView(node.getBBox());
 	}
 
-	/** Alt+arrow across the siblings' axis: up / down, or left / right in a downward map. */
+	/**
+	 * Alt+arrow across the siblings' axis (up / down, or left / right in a downward map) trades
+	 * places with a sibling; along it, the node goes one level deeper (under the sibling before it)
+	 * or one level up (next to its parent).
+	 */
 	private reorderByKey(node: CanvasNode, key: ArrowKey) {
 		const sibs = this.siblings(node);
 		if (!sibs) return;
 		if (key === (sibs.down ? "ArrowLeft" : "ArrowUp")) this.reorder(node, -1);
 		else if (key === (sibs.down ? "ArrowRight" : "ArrowDown")) this.reorder(node, 1);
+		else {
+			const dir: Dir = sibs.down ? "down" : sideOf(node, sibs.root);
+			if (key === AWAY[dir]) this.indent(node);
+			else if (key === BACK[dir]) this.outdent(node);
+		}
 	}
 
 	/**
@@ -935,6 +982,189 @@ export default class CanvasArbor extends Plugin {
 		this.layout(sibs.root);
 		node.canvas.requestSave();
 		node.canvas.panIntoView(node.getBBox());
+	}
+
+	// ---------- Moving a branch to another parent ----------
+	// By dragging a node over another and waiting there (DROP_DELAY) until it lights up, by Alt+arrow
+	// along the branch, or with "Move under…". Only drags by hand count: layouts, zone tidying and
+	// Canvas Pensum move nodes too, but never through the pointer.
+
+	/** The drag in progress: the node under the pointer, and whether it has lit up. */
+	private drop: { canvas: Canvas; target: CanvasNode | null; ready: boolean; timer: number } | null = null;
+
+	private onDragMove(evt: PointerEvent) {
+		const d = this.drop;
+		if (!d) return;
+		const { canvas } = d;
+		if (!canvas.isDragging || !canvas.posFromEvt) return;
+		const target = this.dropTargetAt(canvas, canvas.posFromEvt(evt));
+		if (target === d.target) return;
+		this.unlight(d);
+		d.target = target;
+		if (!target) return;
+		d.timer = window.setTimeout(() => {
+			if (this.drop !== d || d.target !== target || !canvas.isDragging) return;
+			d.ready = true;
+			target.nodeEl.addClass("arbor-drop-target");
+		}, DROP_DELAY);
+	}
+
+	private unlight(d: NonNullable<typeof this.drop>) {
+		window.clearTimeout(d.timer);
+		d.target?.nodeEl.removeClass("arbor-drop-target");
+		d.ready = false;
+	}
+
+	/** The pointer went up (`apply`) or the drag was called off. */
+	private dropEnd(apply: boolean) {
+		const d = this.drop;
+		if (!d) return;
+		this.drop = null;
+		const target = d.ready ? d.target : null;
+		this.unlight(d);
+		const moving = target && this.dragged(d.canvas);
+		if (!apply || !target || !moving) return;
+		// After Canvas has finished its own drag.
+		window.setTimeout(() => {
+			const canvas = d.canvas;
+			motion.batch(canvas, () => {
+				if (moving.zones) {
+					const arrange = !this.pensumOwns(canvas);
+					let changed = false;
+					for (const z of moving.nodes) changed = zones.reparentZone(canvas, z, target, this.settings.balanceFrom, arrange) || changed;
+					if (!changed) return;
+					this.afterZones(canvas);
+					this.runZones(canvas);
+					canvas.requestSave();
+				} else {
+					this.moveUnder(moving.nodes, target);
+				}
+			});
+		}, 0);
+	}
+
+	/** What is being dragged: nodes, or zones (never both). */
+	private dragged(canvas: Canvas): { nodes: CanvasNode[]; zones: boolean } | null {
+		const items = [...canvas.selection].filter((i) => !("from" in i) && "getData" in i);
+		const groups = items.filter(isGroup);
+		if (!items.length || (groups.length && groups.length !== items.length)) return null;
+		return { nodes: items, zones: groups.length > 0 };
+	}
+
+	/** The node under the pointer that the dragged ones could move under: the smallest, for zones. */
+	private dropTargetAt(canvas: Canvas, p: { x: number; y: number }): CanvasNode | null {
+		const moving = this.dragged(canvas);
+		if (!moving) return null;
+		const under = [...canvas.nodes.values()]
+			.filter((n) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !hooks.hidden(n))
+			.filter((n) => p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height)
+			.sort((a, b) => a.width * a.height - b.width * b.height);
+		for (const n of under) {
+			if (moving.zones ? zones.canJoinZone(canvas, moving.nodes, n) : this.branchesFor(moving.nodes, n).length) return n;
+		}
+		return null;
+	}
+
+	/**
+	 * Which of `nodes` can become children of `target`: those with a parent other than it, not
+	 * above it, and not going along with an ancestor that moves too.
+	 */
+	private branchesFor(nodes: CanvasNode[], target: CanvasNode): CanvasNode[] {
+		const picked = new Set(nodes);
+		return nodes.filter((n) => {
+			const parent = parentOf(n);
+			if (!parent || parent === target || isAbove(n, target) || !branchEdgeBetween(parent, n)) return false;
+			for (let a: CanvasNode | null = parent, i = 0; a && i < 1000; a = parentOf(a), i++) if (picked.has(a)) return false;
+			return true;
+		});
+	}
+
+	/**
+	 * Makes the nodes (with their branches) children of `target`: last of its children, or right
+	 * after `after`. Both maps are laid out again. Returns whether anything moved.
+	 */
+	moveUnder(nodes: CanvasNode[], target: CanvasNode, after: CanvasNode | null = null): boolean {
+		const canvas = target.canvas;
+		const movers = this.branchesFor(nodes, target);
+		if (!movers.length || !canvas.removeEdge || canvas.readonly) return false;
+		if (hooks.collapsed(target)) this.expand(target);
+		const oldRoots = new Set(movers.map(rootOf));
+		const dir = after ? dirFrom(target, after) : this.growDir(target);
+		const [fromSide, toSide] = SIDE_PAIR[dir];
+		// As for a new node: the arrow into `target` gives the branch its colour, else it keeps its own.
+		const above = this.settings.inheritColor ? parentOf(target) : null;
+		const inherited = (above && branchEdgeBetween(above, target)?.getData().color) || undefined;
+		const { hGap } = this.settings;
+		for (const n of movers) {
+			const old = branchEdgeBetween(parentOf(n) as CanvasNode, n);
+			const color = inherited ?? old?.getData().color;
+			if (old) canvas.removeEdge(old);
+			canvas.importData({ nodes: [], edges: [{ id: randomId(), fromNode: target.id, fromSide, toNode: n.id, toSide, ...(color ? { color } : {}) }] });
+			forgetBranches(canvas);
+			// On the side it now grows to, with its branch; the layout then puts it in its place.
+			const x = dir === "down" ? target.x : dir === "left" ? target.x - hGap - n.width : target.x + target.width + hGap;
+			const y = dir === "down" ? target.y + target.height + hGap : target.y;
+			const dx = x - n.x;
+			const dy = y - n.y;
+			for (const k of buildTree(n, true).keys()) moveBy(k, dx, dy);
+		}
+		const root = rootOf(target);
+		if (this.settings.autoLayout) {
+			for (const n of movers) {
+				if (target === root) this.addBranch(root, n, after);
+				else this.layout(root, { insert: { node: n, after } });
+			}
+			for (const r of oldRoots) {
+				if (r === root) continue;
+				const tree = buildTree(r);
+				if (this.balances(r, tree)) this.balance(r, tree);
+				else this.layout(r, { tree });
+			}
+		} else {
+			for (const n of movers) {
+				const before = { x: n.x, y: n.y };
+				this.placeFreely(n, target, "child", dir);
+				for (const k of buildTree(n, true).keys()) if (k !== n) moveBy(k, n.x - before.x, n.y - before.y);
+			}
+		}
+		this.syncFolds(canvas);
+		canvas.requestSave();
+		return true;
+	}
+
+	/** One level deeper: the last child of the sibling before it. */
+	indent(node: CanvasNode) {
+		const sibs = this.siblings(node);
+		const before = sibs?.kids[sibs.kids.indexOf(node) - 1];
+		if (!before || !this.moveUnder([node], before)) return;
+		node.canvas.panIntoView(node.getBBox());
+	}
+
+	/** One level up: a sibling of its parent, right after it. */
+	outdent(node: CanvasNode) {
+		const parent = parentOf(node);
+		const grand = parent && parentOf(parent);
+		if (!parent || !grand || !this.moveUnder([node], grand, parent)) return;
+		node.canvas.panIntoView(node.getBBox());
+	}
+
+	/** Pick the node the selected ones go under. */
+	private pickParent(canvas: Canvas, nodes: CanvasNode[]) {
+		const choices = [...canvas.nodes.values()].filter((n) => !isGroup(n) && !hooks.hidden(n) && this.branchesFor(nodes, n).length);
+		new NodePicker(this.app, choices, (n) => this.nodeName(n), (target) =>
+			motion.batch(canvas, () => {
+				if (this.moveUnder(nodes, target)) canvas.panIntoView(target.getBBox());
+			}),
+		).open();
+	}
+
+	/** A node as one line of text, for lists. */
+	private nodeName(n: CanvasNode): string {
+		if (n.file) return n.file.basename;
+		const data = n.getData();
+		const text = (data.text ?? data.label ?? data.url ?? "").trim();
+		const line = (plainText(text) ?? text).split("\n").find((l) => l.trim()) ?? "";
+		return line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/, "").trim() || t().untitledNode;
 	}
 
 	// ---------- Collapsing branches ----------

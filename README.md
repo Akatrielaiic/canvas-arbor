@@ -35,6 +35,19 @@ nothing new to learn, nothing locked in.
   of the central node goes round it clockwise, past the top or bottom of its
   side to the same end of the other side, as zones do. Plain arrows
   still nudge the node, as Canvas does.
+- **Move a branch to another parent.** Drag a node over another one and hold it
+  there for half a second: the other node lights up, and when you let go the
+  dragged node (with its branch) becomes its last child, and both maps are laid
+  out again. Pass over nodes without stopping, or press **Esc** once one is lit,
+  and it is a plain move. Only nodes that already have a parent move this way, so
+  loose cards (Canvas Pensum's cards on the Pensatorium, for instance) never get
+  arrows by accident; nothing moves under a node of its own branch. Zones of a zone
+  map work the same way: hold a zone over another zone of the map and it becomes
+  its child, with its cards. Moves made by layouts, tidying or Canvas Pensum never
+  count: only your own drags. From the keyboard, **Alt+Right / Alt+Left** (along
+  the branch) move the selected node one level deeper, under the node before it,
+  or one level up, right after its parent; *Move node under another node…* picks
+  the new parent by name.
 - **Write on arrows from the keyboard.** On the way to a parent or child,
   Shift+arrow stops on the arrow that joins the two nodes. **Enter** opens its
   label, **Esc** leaves it with the arrow still selected. The map makes room
@@ -127,6 +140,7 @@ nothing new to learn, nothing locked in.
 | Tab | Indent (as usual) | — | — |
 | Shift+arrow | Select text | Go to the parent, child or neighbouring node, stopping on the arrow in between | Go to the node at either end, or to the next branch's arrow |
 | Alt+Up / Alt+Down | — | Move the node before / after its sibling (round the central node at the ends) | — |
+| Alt+Right / Alt+Left | — | Move the node one level deeper / up, with its branch (on the left side of a map, the other way round) | — |
 | Shift+Tab / Shift+Enter, zone selected | — | New zone beside / below it, in the same zone map | — |
 | Enter, zone selected | — | Rename the zone | — |
 | Alt+Up / Alt+Down, zone selected | — | Move the zone one step, round the first zone at the ends | — |
@@ -136,7 +150,8 @@ nothing new to learn, nothing locked in.
 With **Shift+Enter adds a child, Shift+Tab a sibling** turned on, the two
 new-node keys swap roles.
 
-In a downward map the reordering keys are Alt+Left / Alt+Right. Collapsing has
+In a downward map the reordering keys are Alt+Left / Alt+Right, and Alt+Down /
+Alt+Up change the level. Collapsing has
 no key of its own: give *Collapse or expand branch* a hotkey if you want one.
 
 Shift+Enter is never taken while an input method (Chinese, Japanese…) is still

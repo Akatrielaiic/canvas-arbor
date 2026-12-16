@@ -87,6 +87,8 @@ export interface Canvas {
 	config: { defaultTextNodeDimensions: { width: number; height: number } };
 	getEdgesForNode(node: CanvasNode): CanvasEdge[];
 	getIntersectingNodes(bbox: BBox): CanvasNode[];
+	/** Where a pointer event is, in canvas coordinates. */
+	posFromEvt?(evt: MouseEvent): { x: number; y: number };
 	createTextNode(opts: {
 		pos: { x: number; y: number };
 		size: { width: number; height: number };

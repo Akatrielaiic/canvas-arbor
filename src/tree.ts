@@ -211,8 +211,8 @@ export function readingOrder(root: CanvasNode, tree: Tree): Structure {
 
 export type ArrowKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
 
-const AWAY: Record<Dir, ArrowKey> = { right: "ArrowRight", left: "ArrowLeft", down: "ArrowDown" };
-const BACK: Record<Dir, ArrowKey> = { right: "ArrowLeft", left: "ArrowRight", down: "ArrowUp" };
+export const AWAY: Record<Dir, ArrowKey> = { right: "ArrowRight", left: "ArrowLeft", down: "ArrowDown" };
+export const BACK: Record<Dir, ArrowKey> = { right: "ArrowLeft", left: "ArrowRight", down: "ArrowUp" };
 
 /** The child whose middle is nearest to the node's, along the siblings' axis. */
 function nearest(node: CanvasNode, kids: CanvasNode[], down: boolean): CanvasNode | null {
@@ -296,4 +296,14 @@ export function neighbourOfEdge(edge: CanvasEdge, key: ArrowKey): CanvasNode | C
 	const other = neighbour(child, key);
 	const otherParent = other && parentOf(other);
 	return other && otherParent ? branchEdgeBetween(otherParent, other) ?? null : null;
+}
+
+/** Whether `node` is `other` or one of its ancestors. */
+export function isAbove(node: CanvasNode, other: CanvasNode): boolean {
+	const seen = new Set<CanvasNode>();
+	for (let cur: CanvasNode | null = other; cur && !seen.has(cur); cur = parentOf(cur)) {
+		if (cur === node) return true;
+		seen.add(cur);
+	}
+	return false;
 }

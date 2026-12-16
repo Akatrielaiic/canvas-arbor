@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Canvas, CanvasEdge, CanvasNode } from "../src/canvas";
-import { buildTree, forgetBranches, hooks, neighbour, neighbourOfEdge, neighbourVia, parentOf, rootOf, structureOf } from "../src/tree";
+import { buildTree, forgetBranches, hooks, isAbove, neighbour, neighbourOfEdge, neighbourVia, parentOf, rootOf, structureOf } from "../src/tree";
 
 /** Just enough of a canvas for the tree code. */
 function fake() {
@@ -137,5 +137,18 @@ describe("arrow keys", () => {
 		expect(neighbourOfEdge(toL1, "ArrowLeft")).toBe(l1);
 		expect(neighbourOfEdge(toL1, "ArrowRight")).toBe(root);
 		expect(neighbourOfEdge(link, "ArrowDown")).toBeNull();
+	});
+
+	it("knows a node's ancestors, so a branch never goes under itself", () => {
+		const { node, edge } = fake();
+		const root = node("root", 0, 0);
+		const a = node("a", 300, 0);
+		const b = node("b", 600, 0);
+		edge(root, a);
+		edge(a, b);
+		expect(isAbove(a, b)).toBe(true);
+		expect(isAbove(root, b)).toBe(true);
+		expect(isAbove(b, a)).toBe(false);
+		expect(isAbove(a, a)).toBe(true);
 	});
 });
