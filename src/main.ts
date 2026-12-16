@@ -251,7 +251,9 @@ export default class CanvasArbor extends Plugin {
 				this.dropEnd(true);
 			}, { capture: true });
 		};
-		listen(window);
+		// The real window: the global `window` a plugin sees may be another object, to which Obsidian
+		// forwards key events but not pointer events (seen in Obsidian 1.15). See CLAUDE.md.
+		listen(this.app.workspace.containerEl.win);
 		this.registerEvent(this.app.workspace.on("window-open", (_w, win) => listen(win)));
 
 		this.app.workspace.onLayoutReady(() => {

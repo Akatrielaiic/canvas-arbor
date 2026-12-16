@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.5
+
+- **Fixed for real: dragging a node over another and holding it now works.** Arbor listened for the mouse on a window object that, in Obsidian 1.15, gets the keyboard but never the mouse, so it never saw a drag. It now listens on the app's own window. This also brings back what depended on it: a node dragged into or out of a zone by hand changes zone (it could stay in its old one before).
+
 ## 0.15.4
 
 - Lighter drags: moving the pointer with no button pressed costs nothing, and during a drag the node under the pointer is looked for at most once per frame, from what is on screen first.
