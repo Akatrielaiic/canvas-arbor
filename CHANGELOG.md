@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.11
+
+- The code is split into smaller files. Nothing changes in use.
+
 ## 0.15.10
 
 - Fixed: a drag let go outside the canvas (over the sidebar, another tab, outside the window) wasn't noticed, so the node under it could stay lit and a zone change could be lost. The nodes now stay where the drag left them, under no other node.

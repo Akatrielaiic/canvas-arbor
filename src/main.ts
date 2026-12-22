@@ -1,4 +1,4 @@
-import { EventRef, ItemView, KeymapContext, KeymapEventHandler, Menu, Notice, Plugin, TAbstractFile, TFile, debounce, getIcon, normalizePath, setIcon, setTooltip } from "obsidian";
+import { EventRef, ItemView, KeymapContext, KeymapEventHandler, Menu, Plugin, TAbstractFile, TFile, debounce, getIcon, setIcon, setTooltip } from "obsidian";
 import { Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { around } from "monkey-around";
@@ -7,12 +7,15 @@ import { Side, SIDES, bboxOf, center, edgeCurve, inBox, labelSpace, linkReach, m
 import { HelpRow, commandKeys, watchCanvasHelp } from "./help";
 import { t } from "./i18n";
 import { NodeSize, Offset, positions, shapeOf, span } from "./layout";
-import { OutlineItem, formatOutline, parseOutline } from "./outline";
 import { CanvasSearch, isFindKey, usesCmd } from "./search";
 import { DEFAULT_SETTINGS, Fold, SettingTab, Settings } from "./settings";
-import { IMAGE_EXTENSIONS, applyReplacements, mentions, plainText, replacements } from "./text";
+import { IMAGE_EXTENSIONS, plainText } from "./text";
 import { randomId } from "./zone-engine";
 import { NodePicker } from "./node-picker";
+import { DragToParent, debug, setAppWin } from "./drag";
+import { copyImage, renameIfUsedBy } from "./images";
+import { Measurer } from "./measure";
+import { copyOutline, outlineTops, pasteOutline } from "./outline-map";
 import * as motion from "./motion";
 import * as zones from "./zones";
 import {
@@ -46,18 +49,6 @@ import {
 } from "./tree";
 
 type Action = "child" | "sibling";
-interface Size { width: number; height: number }
-
-/** The app's real window (see CLAUDE.md: the global `window` may be another object). Set on load. */
-let appWin: Window = window;
-
-/** Steps of a drag, in the console, when `window.arborDebug = true` is typed there. */
-const debug = (...args: unknown[]) => {
-	if ((appWin as unknown as { arborDebug?: boolean }).arborDebug) console.debug("Canvas Arbor", ...args);
-};
-
-/** How long a dragged node must stay over another before letting go makes it a child of that one. */
-const DROP_DELAY = 500;
 
 const ARROWS = new Set<string>(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
@@ -73,6 +64,8 @@ const tidyIcon = () => (getIcon("brush-cleaning") ? "brush-cleaning" : "list-tre
 export default class CanvasArbor extends Plugin {
 	settings: Settings = { ...DEFAULT_SETTINGS, folds: {} };
 	private restoreMenu: (() => void) | null = null;
+	readonly sizes = new Measurer(() => this.settings.maxWidth);
+	private drag = new DragToParent(this);
 
 	async onload() {
 		await this.loadSettings();
@@ -174,8 +167,8 @@ export default class CanvasArbor extends Plugin {
 			icon: "list",
 			checkCallback: (checking) => {
 				const canvas = this.activeCanvas();
-				if (!canvas || !this.outlineTops(canvas).length) return false;
-				if (!checking) void this.copyOutline(canvas);
+				if (!canvas || !outlineTops(this, canvas).length) return false;
+				if (!checking) void copyOutline(this, canvas);
 				return true;
 			},
 		});
@@ -186,7 +179,7 @@ export default class CanvasArbor extends Plugin {
 			checkCallback: (checking) => {
 				const canvas = this.activeCanvas();
 				if (!canvas || canvas.readonly) return false;
-				if (!checking) void this.pasteOutline(canvas);
+				if (!checking) void pasteOutline(this, canvas);
 				return true;
 			},
 		});
@@ -240,7 +233,8 @@ export default class CanvasArbor extends Plugin {
 			this.registerDomEvent(win, "focusout", (evt) => this.onLabelChanged(evt), { capture: true });
 		};
 		// The app's window, from the DOM itself. See CLAUDE.md: the global `window` may be another object.
-		appWin = this.app.workspace.containerEl.ownerDocument.defaultView ?? window;
+		const appWin = this.app.workspace.containerEl.ownerDocument.defaultView ?? window;
+		setAppWin(appWin);
 		try {
 			listen(appWin);
 		} catch (e) {
@@ -289,9 +283,9 @@ export default class CanvasArbor extends Plugin {
 		);
 
 		// Measured sizes depend on the theme and on fonts that may still be loading.
-		this.registerEvent(this.app.workspace.on("css-change", () => this.sizeCache.clear()));
+		this.registerEvent(this.app.workspace.on("css-change", () => this.sizes.clear()));
 		const fonts = this.app.workspace.containerEl.ownerDocument.fonts;
-		const onFonts = () => this.sizeCache.clear();
+		const onFonts = () => this.sizes.clear();
 		fonts?.addEventListener?.("loadingdone", onFonts);
 		this.register(() => fonts?.removeEventListener?.("loadingdone", onFonts));
 
@@ -307,7 +301,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	onunload() {
-		this.dropEnd(false);
+		this.drag.end(false);
 		this.restoreMenu?.();
 		for (const timer of this.zoneTimers.values()) window.clearTimeout(timer);
 		this.zoneTimers.clear();
@@ -328,7 +322,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	async saveSettings() {
-		this.sizeCache.clear(); // the maximum width may have changed
+		this.sizes.clear(); // the maximum width may have changed
 		await this.saveData(this.settings);
 		// The canvas keys follow the settings: give them back and claim them again.
 		for (const [view, handlers] of this.claimedKeys) for (const handler of handlers) view.scope?.unregister(handler);
@@ -355,11 +349,11 @@ export default class CanvasArbor extends Plugin {
 		}
 	}
 
-	private canvasViews(): CanvasView[] {
+	canvasViews(): CanvasView[] {
 		return this.app.workspace.getLeavesOfType("canvas").map((l) => l.view as CanvasView);
 	}
 
-	private viewOf(canvas: Canvas): CanvasView | null {
+	viewOf(canvas: Canvas): CanvasView | null {
 		return canvas.view ?? this.canvasViews().find((v) => v.canvas === canvas) ?? null;
 	}
 
@@ -403,7 +397,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	/** Canvas Pensum looks after the zones of its own canvas (the Pensatorium); we leave that one alone. */
-	private pensumOwns(canvas: Canvas): boolean {
+	pensumOwns(canvas: Canvas): boolean {
 		const path = this.viewOf(canvas)?.file?.path;
 		return !!path && !!this.pensum()?.ownsCanvas?.(path);
 	}
@@ -447,7 +441,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	/** Zones changed by hand (moved, added, sent to): lay them out and save. */
-	private zonesChanged(canvas: Canvas) {
+	zonesChanged(canvas: Canvas) {
 		this.zonesChanged(canvas);
 	}
 
@@ -486,7 +480,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	/** The one selected node, whether or not the canvas can be edited. */
-	private selectedNode(canvas: Canvas): CanvasNode | null {
+	selectedNode(canvas: Canvas): CanvasNode | null {
 		if (canvas.selection.size !== 1) return null;
 		const [node] = canvas.selection;
 		if (!node || !isNode(node) || isGroup(node)) return null; // edges can be selected too
@@ -606,12 +600,12 @@ export default class CanvasArbor extends Plugin {
 		}, 150);
 	}
 
-	private singleSelected(canvas: Canvas): CanvasNode | null {
+	singleSelected(canvas: Canvas): CanvasNode | null {
 		return canvas.readonly ? null : this.selectedNode(canvas);
 	}
 
 	/** Central nodes of the maps on a canvas, top to bottom. */
-	private roots(canvas: Canvas): CanvasNode[] {
+	roots(canvas: Canvas): CanvasNode[] {
 		const roots = [...canvas.nodes.values()].filter((n) => !isGroup(n) && !hooks.hidden(n) && !parentOf(n) && (outgoing(n).length || hooks.collapsed(n)));
 		return roots.sort((a, b) => a.y - b.y || a.x - b.x);
 	}
@@ -640,7 +634,7 @@ export default class CanvasArbor extends Plugin {
 		const end = (apply: boolean) => {
 			forget();
 			zones.dragEnd(canvas);
-			this.dropEnd(apply);
+			this.drag.end(apply);
 		};
 		this.registerDomEvent(el, "pointerdown", (evt) => {
 			forget();
@@ -654,17 +648,17 @@ export default class CanvasArbor extends Plugin {
 				for (const type of ["pointerup", "pointercancel"]) doc.removeEventListener(type, outside, { capture: true });
 				forget = () => {};
 			};
-			if (evt.view) appWin = evt.view;
+			if (evt.view) setAppWin(evt.view);
 			motion.settle(); // a drag must start from where the nodes really are
-			this.dropEnd(false);
-			if (!canvas.readonly && evt.button === 0) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: false, moving: null, target: null, ready: false, timer: 0 };
-			debug("pointerdown", { armed: !!this.drop });
+			this.drag.end(false);
+			if (!canvas.readonly && evt.button === 0) this.drag.start(canvas, evt);
+			debug("pointerdown", { armed: !!this.drag.drop });
 			if (!this.pensumOwns(canvas)) zones.dragStart(canvas);
 		}, { capture: true });
 		this.registerDomEvent(el, "pointermove", (evt) => {
 			// Back with nothing pressed: let go where no page could hear it (outside the app's window).
-			if (!evt.buttons && this.drop?.canvas === canvas) end(false);
-			this.onPointerMove(evt);
+			if (!evt.buttons && this.drag.drop?.canvas === canvas) end(false);
+			this.drag.move(evt);
 		}, { capture: true });
 		this.registerDomEvent(el, "pointerup", () => end(true), { capture: true });
 		this.registerDomEvent(el, "pointercancel", () => end(false), { capture: true });
@@ -682,9 +676,9 @@ export default class CanvasArbor extends Plugin {
 		if (evt.isComposing || evt.key === "Process") return;
 		if (motion.gliding()) motion.settle(); // keys read positions (and Canvas nudges nodes)
 		if (evt.key === "Escape" && !evt.ctrlKey && !evt.metaKey && !evt.altKey && !evt.shiftKey) {
-			if (this.drop?.ready) {
+			if (this.drag.drop?.ready) {
 				// Changed your mind while dragging: let go and it is a plain move.
-				this.dropEnd(false);
+				this.drag.end(false);
 				evt.preventDefault();
 				evt.stopPropagation();
 				return;
@@ -1045,150 +1039,17 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	// ---------- Moving a branch to another parent ----------
-	// By dragging a node over another and waiting there (DROP_DELAY) until it lights up, by Alt+arrow
+	// By dragging a node over another and waiting there (drag.ts) until it lights up, by Alt+arrow
 	// along the branch, or with "Move under…". Any node can go under any other, a loose one or a
 	// whole map included. Only drags by hand count: layouts, zone tidying and Canvas Pensum move
 	// nodes too, but never through the pointer.
-
-	/**
-	 * The pointer pressed on a canvas: where (to tell a drag from a click), what it drags once
-	 * Canvas has started moving it, the node under the pointer, and whether that one has lit up.
-	 */
-	private drop: {
-		canvas: Canvas;
-		x: number;
-		y: number;
-		started: boolean;
-		moving: { nodes: CanvasNode[]; zones: boolean } | null;
-		target: CanvasNode | null;
-		ready: boolean;
-		timer: number;
-		/** Each node by its element, for finding the one under the pointer; made once per drag. */
-		byEl?: Map<Element, CanvasNode>;
-	} | null = null;
-
-	/** The latest pointer move, handled once per frame. */
-	private pendingMove: PointerEvent | null = null;
-
-	private onPointerMove(evt: PointerEvent) {
-		// Nothing pressed: a plain hover, by far the most frequent move. Nothing to do.
-		if (!evt.buttons && !this.drop) return;
-		const first = !this.pendingMove;
-		this.pendingMove = evt;
-		if (!first) return;
-		// The frame clock of the window the event happened in: the global one may never tick.
-		(evt.view ?? appWin).requestAnimationFrame(() => {
-			const last = this.pendingMove;
-			this.pendingMove = null;
-			if (last) this.onDragMove(last);
-		});
-	}
-
-	private onDragMove(evt: PointerEvent) {
-		// Normally armed on pointerdown; if that was missed, a canvas Canvas is dragging on arms it now.
-		if (!this.drop) {
-			const canvas = this.canvasViews().find((v) => v.canvas?.isDragging && !v.canvas.readonly)?.canvas;
-			if (canvas) this.drop = { canvas, x: evt.clientX, y: evt.clientY, started: true, moving: null, target: null, ready: false, timer: 0 };
-			debug("armed while moving", !!canvas);
-		}
-		const d = this.drop;
-		if (!d) return;
-		if (!d.started) {
-			if (Math.hypot(evt.clientX - d.x, evt.clientY - d.y) < 5) return; // Canvas's own threshold
-			d.started = true;
-		}
-		// What moves: the selected nodes Canvas is dragging (it marks them once it has started).
-		d.moving ??= this.dragged(d.canvas);
-		const target = d.moving && this.dropTargetAt(d.canvas, d.moving, evt);
-		debug("move", { moving: d.moving?.nodes.length ?? 0, target: target?.id ?? null });
-		if (target === d.target) return;
-		this.unlight(d);
-		d.target = target;
-		if (!target) return;
-		d.timer = appWin.setTimeout(() => {
-			if (this.drop !== d || d.target !== target) return;
-			d.ready = true;
-			target.nodeEl.addClass("arbor-drop-target");
-			debug("lit", target.id);
-		}, DROP_DELAY);
-	}
-
-	private unlight(d: NonNullable<typeof this.drop>) {
-		appWin.clearTimeout(d.timer);
-		d.target?.nodeEl.removeClass("arbor-drop-target");
-		d.ready = false;
-	}
-
-	/** The pointer went up (`apply`) or the drag was called off. */
-	private dropEnd(apply: boolean) {
-		this.pendingMove = null;
-		const d = this.drop;
-		if (!d) return;
-		this.drop = null;
-		const target = d.ready ? d.target : null;
-		this.unlight(d);
-		const moving = target && d.moving;
-		debug("end", { apply, target: target?.id ?? null, moving: moving ? moving.nodes.length : 0 });
-		if (!apply || !target || !moving) return;
-		// After Canvas has finished its own drag.
-		window.setTimeout(() => {
-			const canvas = d.canvas;
-			motion.batch(canvas, () => {
-				if (moving.zones) {
-					const arrange = !this.pensumOwns(canvas);
-					let changed = false;
-					for (const z of moving.nodes) changed = zones.reparentZone(canvas, z, target, this.settings.balanceFrom, arrange) || changed;
-					if (changed) this.zonesChanged(canvas);
-				} else {
-					this.moveUnder(moving.nodes, target);
-				}
-			});
-		}, 0);
-	}
-
-	/** What is being dragged: the selected nodes Canvas marks as dragging; nodes or zones, never both. */
-	private dragged(canvas: Canvas): { nodes: CanvasNode[]; zones: boolean } | null {
-		const items = [...canvas.selection].filter((i) => isNode(i) && i.nodeEl?.hasClass("is-dragging"));
-		const groups = items.filter(isGroup);
-		if (!items.length || (groups.length && groups.length !== items.length)) return null;
-		return { nodes: items, zones: groups.length > 0 };
-	}
-
-	/**
-	 * The node under the pointer that the dragged ones can move under (the smallest, when several).
-	 * Found both on screen and from the canvas position, so it doesn't hang on either alone.
-	 */
-	private dropTargetAt(canvas: Canvas, moving: { nodes: CanvasNode[]; zones: boolean }, evt: PointerEvent): CanvasNode | null {
-		const d = this.drop;
-		let byEl = d?.byEl;
-		if (!byEl) {
-			byEl = new Map();
-			for (const n of canvas.nodes.values()) if (n.nodeEl) byEl.set(n.nodeEl, n);
-			if (d) d.byEl = byEl;
-		}
-		const fits = (n: CanvasNode) => isGroup(n) === moving.zones && !moving.nodes.includes(n) && !n.nodeEl.hasClass("is-dragging") && !hooks.hidden(n);
-		const under = new Set<CanvasNode>();
-		for (const el of canvas.wrapperEl.ownerDocument.elementsFromPoint(evt.clientX, evt.clientY)) {
-			const n = byEl.get(el.closest(".canvas-node") as Element);
-			if (n && fits(n)) under.add(n);
-		}
-		// Not found on screen (zones let the pointer through, for one): from the canvas position.
-		const p = !under.size && canvas.posFromEvt?.(evt);
-		if (p) for (const n of canvas.nodes.values()) if (fits(n) && p.x >= n.x && p.x <= n.x + n.width && p.y >= n.y && p.y <= n.y + n.height) under.add(n);
-		const candidates = [...under].sort((a, b) => a.width * a.height - b.width * b.height);
-		for (const n of candidates) {
-			if (n === d?.target) return n; // checked already
-			if (moving.zones ? zones.canJoinZone(canvas, moving.nodes, n) : this.branchesFor(moving.nodes, n).length) return n;
-		}
-		return null;
-	}
 
 	/**
 	 * Which of `nodes` can become children of `target`: any but the target itself, its children
 	 * already, and the nodes above it (a branch can't go under itself); a node whose ancestor
 	 * moves too just goes along with it.
 	 */
-	private branchesFor(nodes: CanvasNode[], target: CanvasNode): CanvasNode[] {
+	branchesFor(nodes: CanvasNode[], target: CanvasNode): CanvasNode[] {
 		return nodes.filter((n) => {
 			if (n === target || parentOf(n) === target || isAbove(n, target)) return false;
 			return !nodes.some((m) => m !== n && isAbove(m, n));
@@ -1442,7 +1303,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	/** Hidden nodes follow their collapsed node, wherever layout or a drag took it. Returns true if any moved. */
-	private syncFolds(canvas: Canvas): boolean {
+	syncFolds(canvas: Canvas): boolean {
 		const folds = this.foldsFor(canvas);
 		if (!folds) return false;
 		let moved = false;
@@ -1531,7 +1392,7 @@ export default class CanvasArbor extends Plugin {
 	/** Grow a node for text being typed: never narrower or shorter than it is. True if it grew. */
 	private grow(node: CanvasNode, text: string): boolean {
 		if (node.getData().type !== "text") return false;
-		const size = this.measure(node.canvas, text);
+		const size = this.sizes.measure(node.canvas, text);
 		if (!size) return false;
 		// Already growing: measure against where it is going, not where the glide has got to.
 		const now = motion.target(node) ?? { x: node.x, y: node.y, width: node.width, height: node.height };
@@ -1577,7 +1438,7 @@ export default class CanvasArbor extends Plugin {
 	/** Resize a plain-text node to its text. Returns true if its size changed. */
 	fit(node: CanvasNode, text = node.text): boolean {
 		if (typeof text !== "string" || node.getData().type !== "text") return false;
-		const size = this.measure(node.canvas, text);
+		const size = this.sizes.measure(node.canvas, text);
 		if (!size || (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1)) return false;
 		// Keep the vertical centre, so edges and siblings move as little as possible.
 		const y = node.y + (node.height - size.height) / 2;
@@ -1585,121 +1446,9 @@ export default class CanvasArbor extends Plugin {
 		return true;
 	}
 
-	/** Sizes already measured, by maximum width and text: measuring forces the browser to lay the page out. */
-	private sizeCache = new Map<string, Size>();
-
-	/**
-	 * Size of a text node showing `text`, measured with a hidden copy of the node's own DOM inside the
-	 * canvas so the theme's fonts and paddings apply. Null for text this can't measure faithfully.
-	 */
-	measure(canvas: Canvas, text: string): Size | null {
-		const plain = plainText(text);
-		if (plain === null) return null;
-		// A hidden canvas (background tab, another workspace, a window being restored) has no layout:
-		// every width reads 0 and the node would be shrunk to the 80x60 minimum. Measure nothing then.
-		if (!canvas.canvasEl.isShown()) return null;
-		const key = `${this.settings.maxWidth}\n${plain}`;
-		const known = this.sizeCache.get(key);
-		if (known) return { ...known };
-		const live = this.liveParagraph(canvas);
-		const size = live ? this.measureBeside(live, plain) : this.measureDetached(canvas, plain);
-		if (size) {
-			if (this.sizeCache.size > 5000) this.sizeCache.clear();
-			this.sizeCache.set(key, { ...size });
-		}
-		return size;
-	}
-
-	/** measure() with a stand-in node, for a canvas showing no text node to measure beside. */
-	private measureDetached(canvas: Canvas, plain: string): Size | null {
-		const host = canvas.canvasEl.createDiv({ cls: "canvas-node arbor-measure" });
-		try {
-			const container = host.createDiv({ cls: "canvas-node-container" });
-			// The container is absolutely positioned (so the host itself is always 0x0) and 4000px wide
-			// by our CSS: zero here means there is no layout at all.
-			if (!container.offsetWidth) return null;
-			const preview = container
-				.createDiv({ cls: "canvas-node-content markdown-embed" })
-				.createDiv({ cls: "markdown-embed-content" })
-				.createDiv({ cls: "markdown-preview-view markdown-rendered" });
-			const p = preview.createDiv({ cls: "markdown-preview-sizer markdown-preview-section" }).createEl("p", { text: plain || " " });
-
-			const cs = getComputedStyle(preview);
-			const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-			const border = container.offsetWidth - container.clientWidth || 2;
-			const padY = 32; // a one-line node is the native 60px tall
-
-			p.addClass("arbor-measure-natural");
-			const natural = p.offsetWidth + 2; // a little slack so the line never wraps from rounding
-			p.removeClass("arbor-measure-natural");
-			p.addClass("arbor-measure-word");
-			const word = p.offsetWidth + 2;
-			p.removeClass("arbor-measure-word");
-			const contentWidth = this.contentWidth(natural, word, padX + border);
-			p.addClass("arbor-measure-wrap");
-			p.setCssStyles({ width: `${contentWidth}px` });
-			const height = p.offsetHeight;
-
-			return {
-				// An empty node stays wide enough to read as a box to type into.
-				width: Math.max(plain ? 80 : 120, Math.ceil(contentWidth + padX + border)),
-				height: Math.max(60, Math.ceil(height + padY)),
-			};
-		} finally {
-			host.remove();
-		}
-	}
-
-	/** Words are never split: below the longest word the node grows instead, even past the max width. */
-	private contentWidth(natural: number, word: number, chromeX: number): number {
-		return Math.max(word, Math.min(natural, Math.max(40, this.settings.maxWidth - chromeX)));
-	}
-
-	/**
-	 * A paragraph of a text node that is on screen, not being edited and not scrolling. Measuring next to
-	 * it gives exactly the font and paddings real nodes use, whatever the theme or Obsidian version.
-	 */
-	private liveParagraph(canvas: Canvas): { node: CanvasNode; p: HTMLElement } | null {
-		for (const node of canvas.nodes.values()) {
-			if (node.isEditing || node.getData().type !== "text" || hooks.hidden(node)) continue;
-			const p = node.nodeEl.querySelector<HTMLElement>(".markdown-preview-sizer > .el-p > p");
-			const view = p?.closest<HTMLElement>(".markdown-preview-view");
-			if (!p || !view || !p.offsetWidth || !node.nodeEl.offsetWidth) continue;
-			if (view.scrollHeight > view.clientHeight + 1) continue; // a scrollbar would count as padding
-			return { node, p };
-		}
-		return null;
-	}
-
-	/** measure() using a hidden paragraph placed beside a real one, so it inherits the real styles. */
-	private measureBeside(live: { node: CanvasNode; p: HTMLElement }, plain: string): Size {
-		// Everything around the text: node border, content and preview paddings, as rendered right now.
-		const chromeX = live.node.nodeEl.offsetWidth - live.p.offsetWidth;
-		const probe = (live.p.parentElement as HTMLElement).createEl("p", { text: plain || " " });
-		probe.addClass("arbor-probe");
-		try {
-			probe.addClass("arbor-probe-natural");
-			const natural = probe.offsetWidth + 2; // a little slack so the line never wraps from rounding
-			probe.removeClass("arbor-probe-natural");
-			probe.addClass("arbor-probe-word");
-			const word = probe.offsetWidth + 2;
-			probe.removeClass("arbor-probe-word");
-			const contentWidth = this.contentWidth(natural, word, chromeX);
-			probe.addClass("arbor-probe-wrap");
-			probe.setCssProps({ "--arbor-probe-width": `${contentWidth}px` });
-			const height = probe.offsetHeight;
-			return {
-				width: Math.max(plain ? 80 : 120, Math.ceil(contentWidth + chromeX)),
-				height: Math.max(60, Math.ceil(height + 32)), // a one-line node is the native 60px tall
-			};
-		} finally {
-			probe.remove();
-		}
-	}
-
 	// ---------- Adding nodes ----------
 
-	private paint(node: CanvasNode, color: string | undefined) {
+	paint(node: CanvasNode, color: string | undefined) {
 		if (!color) return;
 		if (node.setColor) node.setColor(color);
 		else node.setData?.({ ...node.getData(), color });
@@ -1715,7 +1464,7 @@ export default class CanvasArbor extends Plugin {
 		if (this.settings.autoSize) this.fit(from, typed);
 		this.fitLater(from);
 
-		const size = (this.settings.autoSize && this.measure(canvas, "")) || { ...canvas.config.defaultTextNodeDimensions };
+		const size = (this.settings.autoSize && this.sizes.measure(canvas, "")) || { ...canvas.config.defaultTextNodeDimensions };
 		// Which way the new node goes from its parent: a sibling follows `from`, a child its parent's branch.
 		const dir: Dir = !parent ? "right" : action === "child" ? this.growDir(from) : dirFrom(parent, from);
 		// Start on the right side of the parent, so the arrow never reads as one pointing back.
@@ -1995,7 +1744,7 @@ export default class CanvasArbor extends Plugin {
 	}
 
 	/** Which way new children of `node` grow: its branch's side, or the shorter side for a new root branch. */
-	private growDir(node: CanvasNode): Dir {
+	growDir(node: CanvasNode): Dir {
 		const root = rootOf(node);
 		const tree = buildTree(root);
 		const structure = structureOf(root, tree);
@@ -2172,121 +1921,6 @@ export default class CanvasArbor extends Plugin {
 		}
 	}
 
-	// ---------- Markdown lists ----------
-
-	/** What "Copy map as Markdown list" starts from: the selected node, or every map on the canvas. */
-	private outlineTops(canvas: Canvas): CanvasNode[] {
-		const node = this.selectedNode(canvas);
-		return node ? [node] : this.roots(canvas);
-	}
-
-	private outlineText(node: CanvasNode, canvasPath: string): string {
-		const d = node.getData();
-		if (d.type === "text") return (node.text ?? d.text ?? "").trim();
-		if (node.file) return `[[${this.app.metadataCache.fileToLinktext(node.file, canvasPath)}]]`;
-		return (d.url ?? d.file ?? d.label ?? "").trim();
-	}
-
-	private async copyOutline(canvas: Canvas) {
-		const s = t();
-		const path = this.viewOf(canvas)?.file?.path ?? "";
-		this.syncFolds(canvas);
-		// Collapsed branches are part of the map: everything is listed.
-		const items = this.outlineTops(canvas).map((top) => {
-			const tree = buildTree(top, true);
-			const root = rootOf(top);
-			if (structureOf(root, root === top ? tree : buildTree(root)) === "down") for (const kids of tree.values()) kids.sort((a, b) => a.x - b.x || a.y - b.y);
-			const item = (n: CanvasNode): OutlineItem => ({ text: this.outlineText(n, path), children: (tree.get(n) ?? []).map(item) });
-			return item(top);
-		});
-		try {
-			await navigator.clipboard.writeText(formatOutline(items));
-			new Notice(s.outlineCopied);
-		} catch (e) {
-			console.error("[canvas-arbor]", e);
-			new Notice(s.clipboardFailed);
-		}
-	}
-
-	/** The list on the clipboard becomes branches of the selected node, or new maps in the middle of the view. */
-	private async pasteOutline(canvas: Canvas) {
-		const s = t();
-		let text: string;
-		try {
-			text = await navigator.clipboard.readText();
-		} catch (e) {
-			console.error("[canvas-arbor]", e);
-			new Notice(s.clipboardFailed);
-			return;
-		}
-		const items = parseOutline(text);
-		if (!items.length) {
-			new Notice(s.outlineEmpty);
-			return;
-		}
-		const parent = this.singleSelected(canvas);
-		if (parent?.isEditing) parent.blur();
-		if (parent && hooks.collapsed(parent)) this.expand(parent);
-
-		const { hGap, vGap, autoSize, inheritColor } = this.settings;
-		const edges: unknown[] = [];
-		const made: CanvasNode[] = [];
-		// Siblings are ordered by where they sit, so every new node starts a little further along than the one before.
-		let seq = 0;
-		const make = (item: OutlineItem, from: CanvasNode | null, dir: Dir, start: { x: number; y: number }): CanvasNode => {
-			const size = (autoSize && this.measure(canvas, item.text)) || { ...canvas.config.defaultTextNodeDimensions };
-			seq++;
-			let pos = { x: start.x, y: start.y + seq };
-			if (from) {
-				if (dir === "down") pos = { x: start.x + seq, y: from.y + from.height + hGap };
-				else pos = { x: dir === "left" ? from.x - hGap - size.width : from.x + from.width + hGap, y: start.y + seq };
-			}
-			const node = canvas.createTextNode({ pos, size, text: item.text, focus: false, save: false });
-			made.push(node);
-			if (from) {
-				const [fromSide, toSide] = SIDE_PAIR[dir];
-				edges.push({ id: randomId(), fromNode: from.id, fromSide, toNode: node.id, toSide });
-				if (inheritColor) this.paint(node, from.color);
-			}
-			for (const child of item.children) make(child, node, dir, pos);
-			return node;
-		};
-
-		let tops: CanvasNode[];
-		if (parent) {
-			const dir = this.growDir(parent);
-			// After the branches the node already has.
-			const kids = outgoing(parent);
-			const start = { x: Math.max(parent.x, ...kids.map((k) => k.x)), y: Math.max(parent.y, ...kids.map((k) => k.y)) };
-			tops = items.map((item) => make(item, parent, dir, start));
-		} else {
-			const mid = canvas.posCenter?.() ?? { x: canvas.x ?? 0, y: canvas.y ?? 0 };
-			tops = items.map((item) => make(item, null, "right", mid));
-		}
-		if (edges.length) canvas.importData({ nodes: [], edges });
-		forgetBranches(canvas);
-
-		if (parent) {
-			this.layout(rootOf(parent));
-		} else {
-			// One map per top-level item, stacked from the middle of the view down.
-			let top = tops[0].y;
-			for (const root of tops) {
-				const members = [...this.layout(root).keys()];
-				const box = unionBox(members);
-				const dy = top - box.minY;
-				if (dy) members.forEach((n) => moveBy(n, 0, dy));
-				top += box.maxY - box.minY + vGap * 3;
-			}
-		}
-		canvas.requestSave();
-		window.setTimeout(() => {
-			canvas.selectOnly(parent ?? tops[0]);
-			canvas.zoomToBbox(unionBox(parent ? [parent, ...made] : made));
-			canvas.wrapperEl.focus();
-		}, 0);
-	}
-
 	// ---------- Canvas keys (claimKeys) and the Tidy button in the canvas controls ----------
 
 	private claimedKeys = new Map<CanvasView, KeymapEventHandler[]>();
@@ -2384,126 +2018,7 @@ export default class CanvasArbor extends Plugin {
 		if (Date.now() - file.stat.ctime > 1000) return;
 		const view = this.activeCanvasView();
 		if (!view?.file) return;
-		void this.renameIfUsedBy(file, view.canvas, view.file);
-	}
-
-	private async renameIfUsedBy(file: TFile, canvas: Canvas, canvasFile: TFile) {
-		const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
-		const originalPath = file.path;
-		const oldName = file.name;
-		const usedByCanvas = () => {
-			for (const n of canvas.nodes.values()) if (n.file === file || (typeof n.text === "string" && mentions(n.text, oldName))) return true;
-			return false;
-		};
-
-		// Only touch files this canvas adopts within a few seconds; anything else (sync, other plugins) is left alone.
-		let deadline = Date.now() + 5000;
-		while (!usedByCanvas()) {
-			if (Date.now() >= deadline) return;
-			await sleep(100);
-		}
-		if (file.path !== originalPath || this.app.vault.getAbstractFileByPath(originalPath) !== file) return; // someone else moved it
-
-		const target = this.uniquePath(file, canvasFile.basename);
-		const s = t();
-		try {
-			await this.app.fileManager.renameFile(file, target);
-		} catch (e) {
-			console.error("[canvas-arbor]", e);
-			new Notice(`${s.renameFailed}: ${file.name}`);
-			return;
-		}
-		deadline = Date.now() + 5000;
-		while (this.app.vault.getAbstractFileByPath(target) !== file) {
-			if (Date.now() >= deadline) {
-				new Notice(`${s.renameFailed}: ${file.name}`);
-				return;
-			}
-			await sleep(25);
-		}
-		// File nodes hold the TFile, so their saved path is already right, but their label and image
-		// still show the old name: the node only reloads when handed a different file. Force it.
-		// Links inside text nodes are not updated by Obsidian at all, so rewrite them here —
-		// through the editor if the node is open.
-		for (const n of canvas.nodes.values()) {
-			if (n.file === file) {
-				n.setFile?.(file, n.subpath ?? "", true);
-				n.unloadChild?.();
-				canvas.markDirty(n);
-				continue;
-			}
-			if (typeof n.text !== "string" || !mentions(n.text, oldName)) continue;
-			const cm = n.isEditing ? n.child?.editor?.cm : undefined;
-			if (cm) {
-				const doc = cm.state.doc.toString();
-				const changes = replacements(doc, oldName, file.name);
-				if (changes.length) cm.dispatch({ changes });
-			} else if (n.setText) {
-				n.setText(applyReplacements(n.text, replacements(n.text, oldName, file.name)));
-			}
-		}
-		canvas.requestFrame();
-		canvas.requestSave();
-		new Notice(`${s.renamed} ${file.name}`);
-	}
-
-	/**
-	 * "<stem>.ext", then "<stem>-1.ext"… — a name no other file in the vault has, so a short link to it is never
-	 * ambiguous. Asked of Obsidian's own link resolution (which finds a file by name anywhere), not by listing files.
-	 */
-	private uniquePath(file: TFile, stem: string): string {
-		const folder = file.parent && !file.parent.isRoot() ? file.parent.path + "/" : "";
-		for (let i = 0; ; i++) {
-			const name = `${stem}${i ? `-${i}` : ""}.${file.extension}`;
-			const path = normalizePath(folder + name);
-			const sameName = this.app.metadataCache.getFirstLinkpathDest(name, "");
-			if ((!sameName || sameName === file) && !this.app.vault.getAbstractFileByPath(path)) return path;
-		}
-	}
-
-	// ---------- Copying an image node (desktop only) ----------
-
-	/**
-	 * Puts the image on the clipboard as PNG — the one image type the clipboard API takes — so a paste
-	 * anywhere gets the full-size picture. PNGs go as they are; other formats are decoded and re-encoded.
-	 */
-	private async copyImage(file: TFile) {
-		const s = t();
-		try {
-			const png = await this.toPng(file);
-			await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-			new Notice(s.copied);
-		} catch (e) {
-			console.error("[canvas-arbor] copy failed", e);
-			new Notice(s.copyFailed);
-		}
-	}
-
-	/** Decoded from the file's bytes, not the <img> on the page: that one taints a canvas and refuses to export. */
-	private async toPng(file: TFile): Promise<Blob> {
-		const ext = file.extension.toLowerCase();
-		const bytes = await this.app.vault.readBinary(file);
-		if (ext === "png") return new Blob([bytes], { type: "image/png" });
-		const type = ext === "svg" ? "image/svg+xml" : ext === "jpg" ? "image/jpeg" : `image/${ext}`;
-		let source: ImageBitmap | HTMLImageElement;
-		if (type === "image/svg+xml") {
-			// createImageBitmap cannot decode SVG; an <img> from a blob URL can.
-			const url = URL.createObjectURL(new Blob([bytes], { type }));
-			const img = new Image();
-			img.src = url;
-			await img.decode().finally(() => URL.revokeObjectURL(url));
-			source = img;
-		} else {
-			source = await createImageBitmap(new Blob([bytes], { type }));
-		}
-		const el = createEl("canvas");
-		el.width = source.width;
-		el.height = source.height;
-		el.getContext("2d")?.drawImage(source, 0, 0);
-		if (source instanceof ImageBitmap) source.close();
-		const blob = await new Promise<Blob | null>((resolve) => el.toBlob(resolve, "image/png"));
-		if (!blob) throw new Error("could not encode PNG");
-		return blob;
+		void renameIfUsedBy(this.app, file, view.canvas, view.file);
 	}
 
 	// ---------- Buttons on the selected node ----------
@@ -2571,7 +2086,7 @@ export default class CanvasArbor extends Plugin {
 		else if (canFold) make("arbor-add arbor-fold", "chevrons-down-up", s.collapseTip, "top", () => this.collapse(node));
 		const file = node.file;
 		if (file && IMAGE_EXTENSIONS.has(file.extension.toLowerCase())) {
-			make("arbor-copy", "copy", s.copyTip, "top", () => void this.copyImage(file));
+			make("arbor-copy", "copy", s.copyTip, "top", () => void copyImage(this.app, file));
 		}
 	}
 }
