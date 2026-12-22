@@ -635,7 +635,25 @@ export default class CanvasArbor extends Plugin {
 		if (this.watchedCanvases.has(canvas)) return;
 		this.watchedCanvases.add(canvas);
 		const el = canvas.wrapperEl;
+		/** Stops watching for a release outside the canvas (over the sidebar, a tab…), which `el` never hears of. */
+		let forget = () => {};
+		const end = (apply: boolean) => {
+			forget();
+			zones.dragEnd(canvas);
+			this.dropEnd(apply);
+		};
 		this.registerDomEvent(el, "pointerdown", (evt) => {
+			forget();
+			const doc = el.ownerDocument;
+			// Let go outside: the nodes did move, but under no other node.
+			const outside = (e: Event) => {
+				if (!el.contains(e.target as Node | null)) end(false);
+			};
+			for (const type of ["pointerup", "pointercancel"]) doc.addEventListener(type, outside, { capture: true });
+			forget = () => {
+				for (const type of ["pointerup", "pointercancel"]) doc.removeEventListener(type, outside, { capture: true });
+				forget = () => {};
+			};
 			if (evt.view) appWin = evt.view;
 			motion.settle(); // a drag must start from where the nodes really are
 			this.dropEnd(false);
@@ -643,13 +661,14 @@ export default class CanvasArbor extends Plugin {
 			debug("pointerdown", { armed: !!this.drop });
 			if (!this.pensumOwns(canvas)) zones.dragStart(canvas);
 		}, { capture: true });
-		this.registerDomEvent(el, "pointermove", (evt) => this.onPointerMove(evt), { capture: true });
-		const up = () => {
-			zones.dragEnd(canvas);
-			this.dropEnd(true);
-		};
-		this.registerDomEvent(el, "pointerup", up, { capture: true });
-		this.registerDomEvent(el, "pointercancel", () => this.dropEnd(false), { capture: true });
+		this.registerDomEvent(el, "pointermove", (evt) => {
+			// Back with nothing pressed: let go where no page could hear it (outside the app's window).
+			if (!evt.buttons && this.drop?.canvas === canvas) end(false);
+			this.onPointerMove(evt);
+		}, { capture: true });
+		this.registerDomEvent(el, "pointerup", () => end(true), { capture: true });
+		this.registerDomEvent(el, "pointercancel", () => end(false), { capture: true });
+		this.register(() => forget());
 	}
 
 	private onLayoutChanged() {

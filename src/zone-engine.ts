@@ -92,27 +92,46 @@ export const clone = (data: CanvasData): CanvasData => {
  * if needed, so their arrangement is kept.
  */
 export function placeBlock(data: CanvasData, block: CanvasNode[], group: CanvasNode, layout: Layout): void {
-	const inBlock = new Set(block);
-	const obstacles = data.nodes.filter((n) => n.type !== "group" && !inBlock.has(n));
-	const left = Math.min(...block.map((n) => n.x));
-	const top = Math.min(...block.map((n) => n.y));
-	const box: Rect = {
-		x: 0,
-		y: 0,
-		width: Math.max(...block.map((n) => n.x + n.width)) - left,
-		height: Math.max(...block.map((n) => n.y + n.height)) - top,
-	};
-	for (let slot = 0; ; slot++) {
-		box.x = group.x + layout.gap + (slot % layout.columns) * (layout.cardWidth + layout.gap);
-		box.y = group.y + layout.gap + Math.floor(slot / layout.columns) * (layout.cardHeight + layout.gap);
-		if (!obstacles.some((o) => intersects(o, box))) break;
+	placeBlocks(data, [block], group, layout);
+}
+
+/** Several blocks, one after the other, as `placeBlock` does each; where they were doesn't count. */
+export function placeBlocks(data: CanvasData, blocks: CanvasNode[][], group: CanvasNode, layout: Layout): void {
+	const moving = new Set(blocks.flat());
+	const obstacles: Rect[] = data.nodes.filter((n) => n.type !== "group" && !moving.has(n));
+	const slotAt = (slot: number) => ({
+		x: group.x + layout.gap + (slot % layout.columns) * (layout.cardWidth + layout.gap),
+		y: group.y + layout.gap + Math.floor(slot / layout.columns) * (layout.cardHeight + layout.gap),
+	});
+	// The first slot not taken at its very corner: the ones before are taken for any block, so a
+	// zone with many cards is not searched from the start for each.
+	let first = 0;
+	for (const block of blocks) {
+		while (obstacles.some((o) => intersects(o, { ...slotAt(first), width: 1, height: 1 }))) first++;
+		placeOne(block, first);
+		obstacles.push(...block);
 	}
-	for (const n of block) {
-		n.x += box.x - left;
-		n.y += box.y - top;
+
+	function placeOne(block: CanvasNode[], from: number) {
+		const left = Math.min(...block.map((n) => n.x));
+		const top = Math.min(...block.map((n) => n.y));
+		const box: Rect = {
+			x: 0,
+			y: 0,
+			width: Math.max(...block.map((n) => n.x + n.width)) - left,
+			height: Math.max(...block.map((n) => n.y + n.height)) - top,
+		};
+		for (let slot = from; ; slot++) {
+			Object.assign(box, slotAt(slot));
+			if (!obstacles.some((o) => intersects(o, box))) break;
+		}
+		for (const n of block) {
+			n.x += box.x - left;
+			n.y += box.y - top;
+		}
+		group.width = Math.max(group.width, box.x + box.width + layout.gap - group.x);
+		group.height = Math.max(group.height, box.y + box.height + layout.gap - group.y);
 	}
-	group.width = Math.max(group.width, box.x + box.width + layout.gap - group.x);
-	group.height = Math.max(group.height, box.y + box.height + layout.gap - group.y);
 }
 
 /**

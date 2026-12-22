@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.10
+
+- Fixed: a drag let go outside the canvas (over the sidebar, another tab, outside the window) wasn't noticed, so the node under it could stay lit and a zone change could be lost. The nodes now stay where the drag left them, under no other node.
+- The zone code shared with Canvas Pensum places many cards faster.
+
 ## 0.15.9
 
 - **A node moved under another loses every arrow in.** The nodes that pointed at it (its parent, and any other) stay where they are, without the arrow; the node keeps its children and comes with them. Its one arrow in is the new parent's.
